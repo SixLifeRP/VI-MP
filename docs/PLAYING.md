@@ -16,7 +16,7 @@ what VI:MP does on your PC see [SECURITY.md](SECURITY.md).
 
 - Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (already part of Windows 10/11).
 - A game layer that already starts GTA VI 1.0.2.1 on your PC: larp (larpcity/larp) or a fork of it (larp-amd,
-  GIMZZY's...), VIctory or a fork of it (Raptor...), or Darner. larp is the one VI:MP is tested on; the others
+  GIMZZY's...), VIctory or a fork of it (Raptor...), Darner, or Clancy. larp is the one VI:MP is tested on; the others
   should work, untested. See [RUNTIMES.md](RUNTIMES.md). VI:MP includes none of them, nor the game.
 
 ## Install
@@ -34,7 +34,7 @@ VI:MP is not code-signed yet, so Windows SmartScreen may say "Windows protected 
 
 ## Join a server
 
-1. Open VI:MP. The first time, a quick setup asks which build you play with (larp, VIctory or Darner), its folder,
+1. Open VI:MP. The first time, a quick setup asks which build you play with (larp, VIctory, Darner or Clancy), its folder,
    the game exe if the build does not know it, and your player name. Later: Settings > Run quick setup.
 2. The window puts `vimp.dll` into the layer's `mods\` folder, the only file of VI:MP's there, and does it again
    before each Connect when it is missing or another version. The footer shows its state. If
@@ -85,7 +85,7 @@ menu): VI:MP does not set them.
 By default you start in online freeroam from a new game with its prologue ended: no story, so no texts, calls or
 objectives, the same for everyone, at the server's spawn point (M opens the full map). VI:MP uses
 a data folder of its own (`<larp>\vimp\<name>\data`, or `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory,
-Darner and a layer built from its source), cleared of saves before each start, so your story save is never
+Darner, Clancy and a layer built from its source), cleared of saves before each start, so your story save is never
 touched. `--save` starts from your own save instead (past the prologue the map opens, but the story's texts and
 objectives come with it). In freeroam the story's missions and the side characters' jobs are off the map, the
 minimap and the pause map's Story list; shops, races, robberies and the other activities stay. The prologue stays ended

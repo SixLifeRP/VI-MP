@@ -17,7 +17,7 @@ Start with the row that describes you. Every document is listed once, under the 
 |---|---|
 | [PLAYING.md](PLAYING.md) | Install, join a server, keys, Stable and Beta, the `vimp` command line |
 | [MACOS-INSTALL.md](MACOS-INSTALL.md) | Install and verify a staged macOS development preview |
-| [RUNTIMES.md](RUNTIMES.md) | The game layers ("builds") VI:MP runs under: larp, VIctory, Darner and their forks |
+| [RUNTIMES.md](RUNTIMES.md) | The game layers ("builds") VI:MP runs under: larp, VIctory, Darner, Clancy and their forks |
 | [SECURITY.md](SECURITY.md) | What VI:MP does on your PC, antivirus warnings, checking a download, reporting a vulnerability |
 | [VOICE.md](VOICE.md) | Voice chat |
 | [CONSOLE.md](CONSOLE.md) | The in-game F8 console |

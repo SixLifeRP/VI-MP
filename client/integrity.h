@@ -149,10 +149,10 @@ inline std::vector<std::string> layerDirs(const std::string& exeDir, Env&& env) 
         if (d.size() > 3 && d.find('\\') != d.size() - 1 && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(std::move(d));
     };
     add(layerRoot(normDir(exeDir)));
-    for (const char* var : {"LARP_CACHE_DIR", "VICTORY_CACHE_DIR", "SUSPECT_CACHE_DIR", "BOGDY_CACHE_DIR", "DARNER_CACHE_DIR", "WINMAC_CACHE_DIR"}) add(env(var));
+    for (const char* var : {"LARP_CACHE_DIR", "VICTORY_CACHE_DIR", "SUSPECT_CACHE_DIR", "BOGDY_CACHE_DIR", "DARNER_CACHE_DIR", "CLANCY_CACHE_DIR", "WINMAC_CACHE_DIR"}) add(env(var));
     const std::string local = normDir(env("LOCALAPPDATA"));
     if (!local.empty())
-        for (const char* sub : {"larp\\cache", "victory\\cache", "darner\\cache", "bogdy\\cache", "victorybogdy\\bogdy-cache", "winmac\\cache"}) add(local + sub);
+        for (const char* sub : {"larp\\cache", "victory\\cache", "darner\\cache", "clancy\\cache", "bogdy\\cache", "victorybogdy\\bogdy-cache", "winmac\\cache"}) add(local + sub);
     return dirs;
 }
 

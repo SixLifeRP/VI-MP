@@ -1153,7 +1153,7 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         "language" => crate::locales::check(v).map(Some),
         "name" => Ok(Some(clean_name(v)).filter(|n| !n.is_empty())),
         "larp" if crate::is_layer(std::path::Path::new(v)) => Ok(Some(v.to_string())),
-        "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory, VIctory Bogdy, VIctory Suspect or Darner in it")),
+        "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory, VIctory Bogdy, VIctory Suspect, Darner or Clancy in it")),
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
         "console" if v.eq_ignore_ascii_case("auto") => Ok(None),
         "console" => match v.to_ascii_lowercase().as_str() {
@@ -2040,9 +2040,10 @@ impl Host {
                     Some("suspect") => ("VIctory Suspect (victory-suspect.exe)\0victory-suspect.exe\0\0", "Pick victory-suspect.exe (VIctory Suspect)"),
                     Some("bogdy") => ("VIctory Bogdy (victory-amd.exe, bogdy.exe)\0victory-amd.exe;bogdy.exe\0All programs\0*.exe\0\0", "Pick victory-amd.exe (VIctory Bogdy)"),
                     Some("darner") => ("Darner (darner.exe)\0darner.exe\0\0", "Pick darner.exe (in Darner's bin folder)"),
+                    Some("clancy") => ("Clancy (clancy.exe)\0clancy.exe\0\0", "Pick clancy.exe (in Clancy's bin folder)"),
                     _ => (
-                        "Game layer (larp and its forks, VIctory, VIctory Bogdy, VIctory Suspect, Darner)\0*.exe\0\0",
-                        "Pick the game layer's program: larp.exe or a fork's (vodka.exe, minixs.exe...), victory.exe, victory-amd.exe, victory-suspect.exe or darner.exe",
+                        "Game layer (larp and its forks, VIctory, VIctory Bogdy, VIctory Suspect, Darner, Clancy)\0*.exe\0\0",
+                        "Pick the game layer's program: larp.exe or a fork's (vodka.exe, minixs.exe...), victory.exe, victory-amd.exe, victory-suspect.exe, darner.exe or clancy.exe",
                     ),
                 };
                 let picked = match what.as_str() {

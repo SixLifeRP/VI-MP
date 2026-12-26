@@ -12,6 +12,7 @@
 //! | suspect | `victory-suspect.exe` | `SUSPECT_*` | native loader, `mods` beside the engine |
 //! | bogdy   | `victory-amd.exe`, `bogdy.exe` | `BOGDY_*`  | `<folder>\mods` (loads its own; else VI:MP's loader) |
 //! | darner  | `bin\darner.exe`               | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` |
+//! | clancy  | `bin\clancy.exe`               | `CLANCY_*` | `<folder>\mods` (loads its own) |
 //! | custom  | a command line (`runtime_command`) | -      | `runtime_mods`                                    |
 //!
 //! larp's forks (larp-amd, GIMZZY's build, ...) are larp: same program name, same variables, same folders.
@@ -23,14 +24,17 @@
 //! VIctory Bogdy (`ByBogdy/victory-bogdy`, `victory-amd.exe` / `bogdy.exe`) has its own `mods` loader
 //! (`BOGDY_NO_MODS`), `BOGDY_*` variables, `game-folder.txt` (or `%LOCALAPPDATA%\VIctoryBogdy\launcher\config.json`),
 //! and saves/caches under `%LOCALAPPDATA%\VIctoryBogdy\` (`data` and `bogdy-cache`, or `<folder>\data` / `cache`).
+//! Clancy (`ka1qux/clancy-larp`, `bin\clancy.exe`) reads `CLANCY_*` only. Its launcher (`Clancy Launcher.exe`, above `bin`)
+//! keeps its choices in `launcher.ini` beside itself, and the saves and caches in `data` and `cache` there.
 //! Other forks that renamed the program (minixs, ...) are found by what is inside it: a program that reads
-//! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `BOGDY_DATA_DIR` VIctory Bogdy, `SUSPECT_DATA_DIR` VIctory Suspect, `VICTORY_DATA_DIR` VIctory
+//! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `BOGDY_DATA_DIR` VIctory Bogdy, `SUSPECT_DATA_DIR` VIctory Suspect,
+//! `CLANCY_DATA_DIR` Clancy, `VICTORY_DATA_DIR` VIctory
 //! (`family_by_signature`), so a new fork plays without a VI:MP release; the names above are only the quick way.
 //! All programs start the game the same way: `<exe> run <game> --console series-x --execute`.
 //! Their networks only cut the game's own connections; vimp.dll's Winsock is the host's and goes out.
 //!
 //! config.ini: `larp` is the layer's folder (the key keeps its old name), `runtime` = auto (default) | larp |
-//! victory | bogdy | suspect | darner | custom; for custom, `runtime_command` (`{game}` stands for the game exe) and `runtime_mods`.
+//! victory | bogdy | suspect | darner | clancy | custom; for custom, `runtime_command` (`{game}` stands for the game exe) and `runtime_mods`.
 
 use std::path::{Path, PathBuf};
 
@@ -41,6 +45,7 @@ pub enum Family {
     Suspect,
     Bogdy,
     Darner,
+    Clancy,
     Custom,
 }
 
@@ -52,6 +57,7 @@ impl Family {
             Family::Suspect => "suspect",
             Family::Bogdy => "bogdy",
             Family::Darner => "darner",
+            Family::Clancy => "clancy",
             Family::Custom => "custom",
         }
     }
@@ -65,8 +71,9 @@ impl Family {
             "bogdy" | "victory-bogdy" | "victory_bogdy" | "victory-amd" | "victory_amd" => Ok(Some(Family::Bogdy)),
             "suspect" | "victory-suspect" => Ok(Some(Family::Suspect)),
             "darner" => Ok(Some(Family::Darner)),
+            "clancy" | "clancy-larp" => Ok(Some(Family::Clancy)),
             "custom" => Ok(Some(Family::Custom)),
-            o => Err(format!("runtime: {o} is not auto, larp, victory, bogdy, suspect, darner or custom")),
+            o => Err(format!("runtime: {o} is not auto, larp, victory, bogdy, suspect, darner, clancy or custom")),
         }
     }
 
@@ -83,6 +90,7 @@ impl Family {
             Family::Suspect => "VIctory Suspect",
             Family::Bogdy => "VIctory Bogdy",
             Family::Darner => "Darner",
+            Family::Clancy => "Clancy",
             Family::Custom => "a custom layer",
         }
     }
@@ -95,14 +103,15 @@ impl Family {
             Family::Suspect => "SUSPECT_",
             Family::Bogdy => "BOGDY_",
             Family::Darner => "DARNER_",
+            Family::Clancy => "CLANCY_",
             Family::Custom => "",
         }
     }
 
-    /// Whether it takes the folder of NVIDIA's DLSS files in `<prefix>DLSS_PATH` (larp, Darner and VIctory Bogdy;
+    /// Whether it takes the folder of NVIDIA's DLSS files in `<prefix>DLSS_PATH` (larp, Darner, Clancy and VIctory Bogdy;
     /// upstream VIctory forks such as Raptor find theirs themselves).
     pub fn has_dlss_path(self) -> bool {
-        matches!(self, Family::Larp | Family::Darner | Family::Bogdy | Family::Suspect)
+        matches!(self, Family::Larp | Family::Darner | Family::Clancy | Family::Bogdy | Family::Suspect)
     }
 }
 
@@ -136,6 +145,7 @@ pub const BUILDS: &[Build] = &[
     Build { name: "VIcious Scarlett", family: Family::Victory, exes: &[], words: &["vicious"] },
     Build { name: "VIctory", family: Family::Victory, exes: &["victory.exe"], words: &["victory"] },
     Build { name: "Darner", family: Family::Darner, exes: &["darner.exe"], words: &["darner"] },
+    Build { name: "Clancy", family: Family::Clancy, exes: &["clancy.exe"], words: &["clancy"] },
 ];
 
 /// The known build a program of `family` in `root` is: a port named in the folder's name first (it kept the
@@ -185,6 +195,10 @@ fn find_by_signature(dir: &Path, families: &[Family]) -> Option<(Family, PathBuf
     families.iter().find_map(|w| found.iter().find(|(f, _)| f == w).cloned())
 }
 
+/// Clancy's own programs that are not the layer: its launcher (`Clancy Launcher.exe` in a release, `clancy-launcher.exe`
+/// as built) and the one that writes its crash dumps. They hold `CLANCY_DATA_DIR` too.
+const CLANCY_HELPERS: [&str; 3] = ["clancy launcher", "clancy-launcher", "clancy-crash-dump"];
+
 /// Programs that are surely not a game layer: the game, VI:MP itself, installers, runtimes and the launchers that
 /// start a layer. AmericasLauncher holds `LARP_DATA_DIR` too (it starts LarpCity's larp), and players often put it
 /// in the game's folder: taken for the layer, VI:MP started the launcher, which asks for administrator rights, and
@@ -192,7 +206,7 @@ fn find_by_signature(dir: &Path, families: &[Family]) -> Option<(Family, PathBuf
 fn not_a_layer(name: &str) -> bool {
     const SKIP: [&str; 7] =
         ["game_scarlett_master", "vimp", "unins", "vc_redist", "dxsetup", "crashpad", "americaslauncher"];
-    SKIP.iter().any(|s| name.starts_with(s))
+    SKIP.iter().chain(&CLANCY_HELPERS).any(|s| name.starts_with(s))
 }
 
 /// The folders AmericasLauncher installed a larp build in (LarpCity, CNF, larp-amd, GIMZZY): the ones its
@@ -243,7 +257,7 @@ pub fn family_by_signature(exe: &Path) -> Option<Family> {
         return None;
     }
     let Ok(bytes) = std::fs::read(exe) else { return None };
-    [Family::Larp, Family::Darner, Family::Suspect, Family::Bogdy, Family::Victory]
+    [Family::Larp, Family::Darner, Family::Clancy, Family::Suspect, Family::Bogdy, Family::Victory]
         .into_iter()
         .find(|f| bytes_have(&bytes, &format!("{}DATA_DIR", f.prefix())))
 }
@@ -268,6 +282,14 @@ fn root_of(exe: &Path) -> PathBuf {
     dir
 }
 
+/// The layer's folder for a program found in the folder `picked`: that folder, but the one above when a player picked
+/// Clancy's `bin` itself. Clancy loads `<folder>\mods` before `bin\mods`, and its launcher keeps the saves, the cache and
+/// `launcher.ini` in `<folder>`: with `bin` as the folder none of them would be found, and other mods would stay loaded.
+fn folder_of(picked: &Path, family: Family, exe: &Path) -> PathBuf {
+    let root = root_of(exe);
+    if family == Family::Clancy && !root.as_os_str().is_empty() { root } else { picked.to_path_buf() }
+}
+
 /// Which family a program is: by its file name, else by its signature.
 fn family_of_exe(exe: &Path) -> Option<Family> {
     let n = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
@@ -275,7 +297,7 @@ fn family_of_exe(exe: &Path) -> Option<Family> {
 }
 
 /// Finds the layer in `path` (its folder, or its program): the family asked for, else the first that is there
-/// (larp, then Darner, then VIctory Suspect, VIctory Bogdy and VIctory).
+/// (larp, then Darner, Clancy, VIctory Suspect, VIctory Bogdy and VIctory).
 pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, PathBuf), String> {
     if path.is_file() {
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
@@ -287,8 +309,12 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
                 found.first().map(|p| format!(" ({})", p.display())).unwrap_or_default()
             ));
         }
+        // Clancy's launcher is the program its players know: the layer is the clancy.exe it starts.
+        if CLANCY_HELPERS.iter().any(|h| name.starts_with(h)) {
+            return detect(path.parent().unwrap_or(Path::new("")), want);
+        }
         let f = family_of_exe(path).ok_or_else(|| format!(
-                "{} is not a game layer VI:MP knows: not larp (or a fork of it), VIctory, VIctory Bogdy, VIctory Suspect or Darner \
+                "{} is not a game layer VI:MP knows: not larp (or a fork of it), VIctory, VIctory Bogdy, VIctory Suspect, Darner or Clancy \
                  (for another layer, `vimp config runtime custom` with runtime_command and runtime_mods)",
                 path.display()
             ))?;
@@ -299,15 +325,15 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
     }
     let order: Vec<Family> = match want {
         Some(f) => vec![f],
-        None => vec![Family::Larp, Family::Darner, Family::Suspect, Family::Bogdy, Family::Victory],
+        None => vec![Family::Larp, Family::Darner, Family::Clancy, Family::Suspect, Family::Bogdy, Family::Victory],
     };
     for &f in &order {
         if let Some(exe) = find_exe(path, f) {
-            return Ok((f, path.to_path_buf(), exe));
+            return Ok((f, folder_of(path, f, &exe), exe));
         }
     }
     if let Some((f, exe)) = find_by_signature(path, &order) {
-        return Ok((f, path.to_path_buf(), exe));
+        return Ok((f, folder_of(path, f, &exe), exe));
     }
     Err(match want {
         Some(f) => format!(
@@ -318,7 +344,7 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
         ),
         None => format!(
             "{} is not a game folder VI:MP knows: no larp (or a fork of it, such as VODKA or minixs), VIctory, \
-             VIctory Bogdy, VIctory Suspect or Darner in it, its bin\\ or target\\release\\ (for another layer, \
+             VIctory Bogdy, VIctory Suspect, Darner or Clancy in it, its bin\\ or target\\release\\ (for another layer, \
              `vimp config runtime custom` with runtime_command and runtime_mods)",
             path.display()
         ),
@@ -413,6 +439,8 @@ impl Runtime {
             }
             // The engine checks its own mods folder even under versions/<tag> or bin/.
             Family::Suspect => (exe_dir.join("mods"), false),
+            // Clancy loads <folder>\mods itself, before the mods beside the program (CLANCY_NO_MODS turns both off).
+            Family::Clancy => (by_exe, !file_has(&exe, "CLANCY_NO_MODS")),
             Family::Victory => (by_exe, true),
             // VIctory Bogdy loads <exe_dir>\mods itself (BOGDY_NO_MODS turns it off, and it leaves .asi files to a ViceHook.dll when one is there).
             Family::Bogdy => (by_exe, !file_has(&exe, "BOGDY_NO_MODS")),
@@ -560,6 +588,9 @@ impl Runtime {
                 .map(|text| LauncherChoices::from_vodka(&text))
                 .unwrap_or_default();
         }
+        if self.family == Family::Clancy {
+            return LauncherChoices::from_clancy(&self.clancy_ini());
+        }
         if self.family != Family::Larp {
             return LauncherChoices::default();
         }
@@ -573,6 +604,31 @@ impl Runtime {
             choices.merge_options_ini(&ini);
         }
         choices
+    }
+
+    /// Where Clancy's launcher is, and the folder it keeps `data` and `cache` in when the player chose no other: both
+    /// the folder above `bin` in a release; in a build tree the launcher is beside clancy.exe (`target\release`) and
+    /// the files in `target\play`.
+    fn clancy_places(&self) -> (PathBuf, PathBuf) {
+        let bin = self.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        let above = bin.parent().map(Path::to_path_buf).unwrap_or_else(|| bin.clone());
+        if bin.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) { (above.clone(), above) } else { (bin, above.join("play")) }
+    }
+
+    /// Clancy's `launcher.ini`: what the player chose in its launcher. Empty when it was never opened.
+    fn clancy_ini(&self) -> String {
+        std::fs::read_to_string(self.clancy_places().0.join("launcher.ini")).unwrap_or_default()
+    }
+
+    /// Clancy's `data` or `cache` (`sub`): the folder chosen in its launcher (`<sub>_dir`), else its launcher's own,
+    /// else the one clancy.exe uses without its launcher when only that one is there.
+    fn clancy_dir(&self, sub: &str) -> PathBuf {
+        if let Some(chosen) = ini_value(&self.clancy_ini(), &format!("{sub}_dir")).map(PathBuf::from).filter(|p| p.is_absolute()) {
+            return chosen;
+        }
+        let own = self.clancy_places().1.join(sub);
+        let local = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("clancy").join(sub));
+        local.filter(|d| !own.is_dir() && d.is_dir()).unwrap_or(own)
     }
 
     pub fn suspect_home() -> Option<PathBuf> {
@@ -648,6 +704,7 @@ impl Runtime {
                 .or_else(|| local().map(|l| l.join("bogdy").join("data")).filter(|d| d.is_dir()))
                 .or_else(|| Self::bogdy_home().map(|h| h.join("data"))),
             Family::Darner => local().map(|l| l.join("darner").join("data")),
+            Family::Clancy => Some(self.clancy_dir("data")),
             Family::Custom => None,
         }
     }
@@ -677,6 +734,7 @@ impl Runtime {
                 .or_else(|| local().map(|l| l.join("bogdy").join("cache")).filter(|d| d.is_dir()))
                 .or_else(|| Self::bogdy_home().map(|h| h.join("bogdy-cache"))),
             Family::Darner => local().map(|l| l.join("darner").join("cache-next")),
+            Family::Clancy => Some(self.clancy_dir("cache")),
             Family::Custom => None,
         }
     }
@@ -728,7 +786,7 @@ impl Runtime {
     }
 
     /// The game the layer was pointed at: larp's game-dir.txt, Raptor's game-path.txt, VIctory Bogdy's
-    /// game-folder.txt (or its launcher's config.json).
+    /// game-folder.txt (or its launcher's config.json), Clancy's launcher.ini (`game_dir`).
     /// larp's configure.cmd writes it with Windows PowerShell's `Set-Content -Encoding utf8`, which starts it with a
     /// byte order mark: not part of the path.
     pub fn known_game(&self) -> Option<PathBuf> {
@@ -755,6 +813,11 @@ impl Runtime {
                         return Some(exe);
                     }
                 }
+            }
+        }
+        if self.family == Family::Clancy {
+            if let Some(exe) = ini_value(&self.clancy_ini(), "game_dir").and_then(|d| from_entry(&d)) {
+                return Some(exe);
             }
         }
         // Last: the game chosen in AmericasLauncher, which hands it to each build at start and writes no note beside it.
@@ -846,6 +909,12 @@ pub struct LauncherChoices {
     pub frame_rate: Option<String>,
     /// `options.ini` `fsr_fg_version`, as `<PREFIX>FSR_FG_VERSION`.
     pub fsr_fg_version: Option<String>,
+    /// Clancy's `screen_size` (its default): the picture at the screen's size, `<PREFIX>DISPLAY_SIZE=host`.
+    pub screen_size: bool,
+    /// Clancy's `window_mode = fullscreen`, as `<PREFIX>DISPLAY_MODE`.
+    pub fullscreen: bool,
+    /// Clancy's `monitor` when it is not the primary one, as `<PREFIX>MONITOR`.
+    pub monitor: Option<String>,
     /// `options.ini` `stream_budget` (MB), passed as `--stream-budget <n>`.
     pub stream_budget: Option<String>,
     /// VODKA's `launch.useMfgUnlocker` (Settings > Upscaling > Built-in MFG-Unlocker).
@@ -918,6 +987,35 @@ impl LauncherChoices {
         }
     }
 
+    /// Reads Clancy's `launcher.ini`: what its launcher hands clancy.exe at each start about the screen, the console and
+    /// memory. What it writes to the game's settings.ini (the usual resolutions and frame rates among them) is left to
+    /// that file, where the F10 menu changes it: a variable would win over it.
+    fn from_clancy(text: &str) -> Self {
+        const FILE_SIZES: [&str; 12] = [
+            "3840x2160", "2560x1440", "1920x1080", "1664x936", "1600x900", "1280x720", "5120x2160", "3840x1600", "3440x1440",
+            "2560x1080", "5120x1440", "3840x1080",
+        ];
+        const FILE_RATES: [u32; 5] = [30, 40, 60, 120, 240];
+        let of = |key: &str| ini_value(text, key);
+        LauncherChoices {
+            console: of("console").and_then(|c| parse_console_mode(&c)),
+            resolution: of("resolution").filter(|r| is_size(r) && !FILE_SIZES.contains(&r.as_str())),
+            screen_size: of("screen_size").is_none_or(|v| v == "on"),
+            fullscreen: of("window_mode").as_deref() == Some("fullscreen"),
+            monitor: of("monitor").filter(|m| m != "primary"),
+            frame_rate: of("frame_rate")
+                .and_then(|r| r.parse::<u32>().ok())
+                .filter(|r| (15..=240).contains(r) && !FILE_RATES.contains(r))
+                .map(|r| r.to_string()),
+            // The launcher passes no lower one: it starves the game's own loading.
+            stream_budget: of("stream_budget")
+                .and_then(|b| b.parse::<u32>().ok())
+                .filter(|b| (2000..=16000).contains(b))
+                .map(|b| b.to_string()),
+            ..Default::default()
+        }
+    }
+
     /// Reads LarpCity's console mode (`OneClickCnfConsole`) from AmericasLauncher's `config.json`.
     fn from_americas_cnf(text: &str) -> Self {
         let console = json_string(text, "OneClickCnfConsole").and_then(|c| parse_console_mode(&c));
@@ -968,6 +1066,15 @@ impl LauncherChoices {
         if self.ultrawide {
             v.push(("ULTRAWIDE", "1".to_string()));
         }
+        if self.screen_size {
+            v.push(("DISPLAY_SIZE", "host".to_string()));
+        }
+        if self.fullscreen {
+            v.push(("DISPLAY_MODE", "fullscreen".to_string()));
+        }
+        if let Some(m) = &self.monitor {
+            v.push(("MONITOR", m.clone()));
+        }
         if self.vsync == Some(true) {
             v.push(("VSYNC", "1".to_string()));
         }
@@ -982,6 +1089,16 @@ impl LauncherChoices {
         }
         v
     }
+}
+
+/// The value of `key = value` in an .ini text without sections; the last one counts, None when it is empty.
+fn ini_value(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .filter_map(|l| l.trim_start_matches('\u{feff}').split_once('='))
+        .filter(|(k, _)| k.trim() == key)
+        .last()
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// The first `"key": true|false` in a JSON text.
@@ -1189,6 +1306,68 @@ mod tests {
         std::fs::write(ordered[0].join("suspect-install.json"), r#"{"settings":"settings.ini"}"#).unwrap();
         assert!(!Runtime::open(&ordered[0], None, None, None).unwrap().suspect_toml());
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A release of Clancy (`Clancy Launcher.exe`, `bin\clancy.exe`), found from every path a player may pick: its `bin`
+    /// was refused, "is not a game folder VI:MP knows".
+    #[test]
+    fn clancy_is_one_folder_whatever_is_picked() {
+        let top = tmp("clancy");
+        let root = top.join("Clancy");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let launcher = root.join("Clancy Launcher.exe");
+        std::fs::write(&launcher, b"CLANCY_DATA_DIR").unwrap();
+        // The launcher and the crash program alone are no layer.
+        std::fs::write(bin.join("clancy-crash-dump.exe"), b"CLANCY_DATA_DIR").unwrap();
+        assert!(detect(&root, None).is_err() && detect(&bin, None).is_err() && detect(&launcher, None).is_err());
+        let exe = bin.join("clancy.exe");
+        std::fs::write(&exe, b"CLANCY_DATA_DIR CLANCY_NO_MODS").unwrap();
+        for picked in [&root, &bin, &exe, &launcher] {
+            let rt = Runtime::open(picked, None, None, None).unwrap();
+            assert_eq!((rt.family, &rt.root, &rt.exe), (Family::Clancy, &root, &exe), "{}", picked.display());
+            assert_eq!(rt.mods, root.join("mods"));
+            assert!(!rt.loader);
+            assert_eq!(rt.label(), "Clancy · Clancy");
+            assert_eq!(rt.var("DATA_DIR").as_deref(), Some("CLANCY_DATA_DIR"));
+        }
+        assert!(Runtime::open(&bin, Some(Family::Larp), None, None).is_err());
+        assert_eq!(scan(None, &[], &[top.clone()]).len(), 1);
+        // Renamed: known by what it reads.
+        assert_eq!(Family::parse("clancy").unwrap(), family_by_signature(&exe));
+
+        // Never opened: the launcher's own folders and defaults.
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("cache")).unwrap();
+        let rt = Runtime::open(&bin, None, None, None).unwrap();
+        assert_eq!((rt.default_data(), rt.default_cache()), (Some(root.join("data")), Some(root.join("cache"))));
+        assert_eq!(rt.launcher_choices().vars(), vec![("DISPLAY_SIZE", "host".to_string())]);
+        assert!(!rt.vimp_data("Alex").unwrap().starts_with(&bin));
+
+        // What its launcher.ini says.
+        let (game, saves) = (top.join("Game"), top.join("Saves"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("game_scarlett_master.exe"), b"x").unwrap();
+        std::fs::write(
+            root.join("launcher.ini"),
+            format!("; Clancy launcher settings\r\ngame_dir = {}\r\nconsole = series-s\r\ndata_dir = {}\r\ncache_dir = \r\nstream_budget = 3000\r\n", game.display(), saves.display()),
+        )
+        .unwrap();
+        assert_eq!(rt.known_game(), Some(game.join("game_scarlett_master.exe")));
+        assert_eq!((rt.default_data(), rt.default_cache()), (Some(saves), Some(root.join("cache"))));
+        let c = rt.launcher_choices();
+        assert_eq!((c.console.as_deref(), c.stream_budget.as_deref()), (Some("s"), Some("3000")));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn reads_clancy_launcher_ini() {
+        // In settings.ini too, where the F10 menu changes them: not passed.
+        let c = LauncherChoices::from_clancy("resolution = 2560x1440\nframe_rate = 60\nmonitor = primary\nwindow_mode = borderless\nscreen_size = off\nstream_budget = 1500\n");
+        assert_eq!(c, LauncherChoices::default());
+        let c = LauncherChoices::from_clancy("resolution = 2560x1600\nframe_rate = 75\nmonitor = \\\\.\\DISPLAY2\nwindow_mode = fullscreen\nscreen_size = on\n");
+        let vars = [("RESOLUTION", "2560x1600"), ("DISPLAY_SIZE", "host"), ("DISPLAY_MODE", "fullscreen"), ("MONITOR", "\\\\.\\DISPLAY2"), ("FRAME_RATE", "75")];
+        assert_eq!(c.vars(), vars.map(|(k, v)| (k, v.to_string())));
     }
 
     #[test]

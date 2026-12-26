@@ -64,7 +64,7 @@ use runtime::{Family, Runtime};
 use vimp_proto::{info_request, ServerInfo, DEFAULT_PORT, VERSION};
 
 const USAGE: &str = "\
-vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
+vimp: VI:MP for larp, its forks, VIctory, Darner and Clancy (GTA VI multiplayer)
 
   vimp                                   the window: servers on this PC, the network and saved ones
   vimp vimp://connect/<host[:port]>      the window, on that server (how a vimp:// link opens VI:MP)
@@ -78,8 +78,8 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
                                          own launcher loads VI:MP offline, and F2 picks a server
   vimp remove  [--larp DIR]              take it out (and put back what `vimp play` set aside); settings stay
   vimp status  [--larp DIR] [--json]     is VI:MP installed there, and up to date?
-  (--larp DIR: the game layer's folder or program: larp, a larp fork, VIctory or Darner; --runtime
-   auto|larp|victory|darner|custom picks one: `vimp config runtime ...`; custom also needs runtime_command,
+  (--larp DIR: the game layer's folder or program: larp, a larp fork, VIctory, Darner or Clancy; --runtime
+   auto|larp|victory|darner|clancy|custom picks one: `vimp config runtime ...`; custom also needs runtime_command,
    with {game} for the game exe, and runtime_mods)
   vimp play [server] [options]           install, then start the game connected. The client stays in the
                                          layer's mods after (offline until F2 picks a server), unless there are
@@ -103,7 +103,7 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
 play options:
   server               a saved name, host or host:port (default: config server, else 127.0.0.1:7788)
   --larp DIR           the layer's folder (bin\\larp.exe, victory.exe...)  --game EXE   game_scarlett_master.exe
-  --runtime F          auto (default), larp, victory, bogdy, suspect, darner or custom
+  --runtime F          auto (default), larp, victory, bogdy, suspect, darner, clancy or custom
   --name NAME          your name over your head (default: config name, else this PC's name)
   --password P         the server's password, for a locked server
   --match-version      if the server does not let this version in, install the server's (stable or beta) and
@@ -116,7 +116,7 @@ play options:
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
   --save               freeroam starting from your save (default in freeroam: a new game, its prologue
                        ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory,
-                       Darner and a layer built from its source, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data,
+                       Darner, Clancy and a layer built from its source, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data,
                        made once from the layer's data. On native macOS the default outside the runtime is
                        ~/Library/Application Support/ViMP/<layer>/<name>/data unless LOCALAPPDATA is set.
                        Old profiles inside a source workspace are not moved; choose another name or copy
@@ -239,7 +239,7 @@ impl Ctx {
         let p = match (p, want) {
             (Some(p), _) => p,
             (None, Some(Family::Custom)) => exe_dir(),
-            (None, _) => return Err("no game folder: pass --larp DIR or run `vimp config larp DIR` (larp, VIctory or Darner)".into()),
+            (None, _) => return Err("no game folder: pass --larp DIR or run `vimp config larp DIR` (larp, VIctory, Darner or Clancy)".into()),
         };
         Runtime::open(&p, want, self.get("runtime_command"), self.get("runtime_mods"))
     }
@@ -1278,7 +1278,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
     // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
     let mut extra = a.rest_after_dashes();
-    if rt.family == Family::Larp {
+    if matches!(rt.family, Family::Larp | Family::Clancy) {
         if let Some(budget) = &chosen.stream_budget {
             let split = extra.iter().position(|x| x == "--").unwrap_or(extra.len());
             if !extra[..split].iter().any(|x| x == "--stream-budget" || x.starts_with("--stream-budget=")) {
@@ -1286,7 +1286,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
     }
-    if matches!(rt.family, Family::Larp | Family::Bogdy | Family::Suspect) {
+    if matches!(rt.family, Family::Larp | Family::Bogdy | Family::Suspect | Family::Clancy) {
         extra = runtime::with_skip_intro(extra);
     }
     if rt.family == Family::Bogdy && std::env::var("VICTORY_SKIP_INTRO").ok().filter(|v| !v.is_empty()).is_none() {
@@ -1439,6 +1439,12 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             if let Some(dir) = game.parent().filter(|d| d.is_dir()) {
                 env.insert("BOGDY_GAME_DIR".into(), dir.display().to_string());
             }
+        }
+    }
+    // As its launcher does. Clancy finds its own fsr, streamline and xess folders beside the program by itself.
+    if rt.family == Family::Clancy && get("CLANCY_GAME_DIR", &env).is_empty() {
+        if let Some(dir) = game.parent().filter(|d| d.is_dir()) {
+            env.insert("CLANCY_GAME_DIR".into(), dir.display().to_string());
         }
     }
     if rt.family == Family::Larp {

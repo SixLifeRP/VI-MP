@@ -52,6 +52,8 @@ const PORTS: &[Port] = &[
     Port { name: "VIctory Raptor", folder: "VIctory-Raptor", exe: "victory.exe", holds: "VICTORY_DATA_DIR", mods: "mods", loader: true, prefix: "VICTORY_" },
     Port { name: "VIctory Suspect", folder: "VIctory Suspect", exe: "victory-suspect.exe", holds: "SUSPECT_DATA_DIR SUSPECT_NO_MODS", mods: "mods", loader: false, prefix: "SUSPECT_" },
     Port { name: "VIctory Bogdy", folder: "VIctory Bogdy", exe: "victory-amd.exe", holds: "BOGDY_DATA_DIR BOGDY_NO_MODS", mods: "mods", loader: false, prefix: "BOGDY_" },
+    // Clancy: bin\clancy.exe, mods beside bin.
+    Port { name: "Clancy", folder: "Clancy", exe: r"bin\clancy.exe", holds: "CLANCY_DATA_DIR CLANCY_NO_MODS", mods: "mods", loader: false, prefix: "CLANCY_" },
 ];
 
 /// The program in the place of a build's own. It writes `started.txt` beside itself: its arguments, the
@@ -68,7 +70,7 @@ fn main() {
         out.push_str(&format!("arg={a}\n"));
     }
     for (k, v) in std::env::vars() {
-        if ["VIMP_", "LARP_", "VICTORY_", "BOGDY_", "SUSPECT_", "DARNER_"].iter().any(|p| k.starts_with(p)) {
+        if ["VIMP_", "LARP_", "VICTORY_", "BOGDY_", "SUSPECT_", "DARNER_", "CLANCY_"].iter().any(|p| k.starts_with(p)) {
             out.push_str(&format!("env={k}={v}\n"));
         }
     }

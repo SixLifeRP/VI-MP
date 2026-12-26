@@ -14,6 +14,7 @@ the same everywhere. Only `vimp.exe` needs to know which layer it starts (`cli/s
 | VIctory and its forks (VIctory Raptor, VIcious Scarlett...) | `victory.exe` (the folder, `bin\` or `target\release\`) | `VICTORY_*` | `mods` by the program + VI:MP's loader beside it | no |
 | [VIctory Suspect](https://github.com/DKSus17/Suspect) (NVIDIA Edition) | `victory-suspect.exe` | `SUSPECT_*` | `mods` next to the engine, using its built-in loader | no |
 | Darner | `bin\darner.exe` | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` | no |
+| [Clancy](https://github.com/ka1qux/clancy-larp) | `bin\clancy.exe` | `CLANCY_*` | `<folder>\mods` (Clancy loads it) | no |
 | [WinMac](https://github.com/sahib453/WinMac) (Apple Silicon Macs, under Wine) | `tools/macos/repro-native.sh`, started by the [macOS launcher](MACOS-LAUNCHER.md#play-with-winmac), not by `vimp.exe` | `WINMAC_*` | a `mods` folder made for each session (`WINMAC_MODS_DIR`) | no |
 | anything else | `runtime_command` | - | `runtime_mods` | no |
 
@@ -29,7 +30,7 @@ not with those of VODKA's own launcher. A VODKA it built from source uses its da
 `%LOCALAPPDATA%\larp`).
 
 A program with a name VI:MP does not know is told by what is inside it: one that reads `LARP_DATA_DIR` is larp,
-`DARNER_DATA_DIR` Darner, `VICTORY_DATA_DIR` VIctory (larp first, since larp forks may keep VIctory's names). So a
+`DARNER_DATA_DIR` Darner, `CLANCY_DATA_DIR` Clancy, `VICTORY_DATA_DIR` VIctory (larp first, since larp forks may keep VIctory's names). So a
 new larp fork plays without a VI:MP release; the names in the table are only the quick way. VI:MP looks at up to 8
 programs in each place, skipping the game, `vimp*.exe`, installers and `AmericasLauncher.exe` (it holds
 `LARP_DATA_DIR` because it starts LarpCity's larp, but it is the launcher: started by VI:MP, it asked for
@@ -59,6 +60,25 @@ Freeroam still uses separate player data. VI:MP puts its client in the engine's 
 folder. The engine can also load plugins from other folders. Turn off SUSPECT Menu (VISE)
 in the launcher and remove story-only mods from the load paths before playing multiplayer.
 
+## Clancy on Windows
+
+Pick Clancy's folder, the one with `Clancy Launcher.exe`. Its `bin` folder, `clancy.exe` and the launcher itself are
+taken for the same folder. From the command line the family name is `clancy`.
+
+VI:MP reads what was chosen in Clancy's launcher from `launcher.ini`:
+
+- the game (`game_dir`), and the folders of the saves and the cache (`data_dir`, `cache_dir`; else `data` and `cache` in
+  Clancy's folder, else `%LOCALAPPDATA%\clancy`);
+- the console profile and `stream_budget`, passed as `--console` and `--stream-budget`;
+- the screen: `screen_size` (`CLANCY_DISPLAY_SIZE=host`, on by default as in its launcher), `window_mode = fullscreen`,
+  `monitor`, and a resolution or frame rate that the game's own menu does not list. The listed ones are in settings.ini.
+
+The rest of its launcher's options that are not in settings.ini (an older DLSS version, extra variables...) are not
+passed. Open Clancy once by itself first, so that there is game data to start from.
+
+Clancy also loads mods from `bin\mods` and `%LOCALAPPDATA%\clancy\mods`, which VI:MP does not set aside: take story
+mods out of those two before playing.
+
 ## Picking one
 
 - The quick setup asks only for the folder: it lists the builds it found on the PC (and fills in the first),
@@ -66,14 +86,14 @@ in the launcher and remove story-only mods from the load paths before playing mu
 - Settings > Game folder: the layer's folder (Browse: pick its program). Settings > Build: found by itself, or
   pick one when a folder holds more than one.
 - From a terminal: `vimp config larp <folder>` (the key keeps its old name) and `vimp config runtime
-  auto|larp|victory|bogdy|suspect|darner|custom`, or `--larp` and `--runtime` on `install`, `status`, `remove` and `play`.
+  auto|larp|victory|bogdy|suspect|darner|clancy|custom`, or `--larp` and `--runtime` on `install`, `status`, `remove` and `play`.
 - Custom: `vimp config runtime custom`, `vimp config runtime_command "C:\X\x.exe run {game} --execute"` (`{game}`
   is the game exe) and `vimp config runtime_mods C:\X\mods` (where that layer, or VI:MP's loader, loads
   `vimp.dll` from). VI:MP only adds its own `VIMP_*` variables there.
 
 ## What differs
 
-- **Intro movies**: always skipped. For larp and its forks (VODKA, minixs...) `vimp play` passes the game's own
+- **Intro movies**: always skipped. For larp and its forks (VODKA, minixs...) and Clancy `vimp play` passes the game's own
   `-skipToIIS` as its first argument (after `--`, which those layers hand to the game), with no option to turn it
   off. A game build that does not know the switch plays them; other layers get nothing.
 - **Graphics and controls**: the layer's own. VI:MP sets none of them: the game plays with what the
@@ -85,12 +105,12 @@ in the launcher and remove story-only mods from the load paths before playing mu
   at its own files, as its own launcher does: `<prefix>DLSS_PATH` (its `bin\dlss`), `LARP_FSR_PATH` (its `bin\fsr`), and, for larp, `LARP_CONTROLS_INI`
   (its `controls.ini`). Settings > Console profile (or `vimp config console auto|x|s`) follows the layer's launcher by default and can override it. `vimp play --set KEY=VALUE` still passes any of the layer's variables for one start.
 - **Saves**: freeroam without a save game copies the layer's data folder (without the saves) to a folder of VI:MP's
-  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory and Darner, and
+  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory, Darner and Clancy, and
   for a larp or VODKA built from its source (a folder with `Cargo.toml` or `.git`, as AmericasLauncher installs
   VODKA): VIctory and newer larp builds refuse game data inside their source tree. A custom layer plays from your
   save.
 - **The game exe**: `--game`, `vimp config game`, else the one the layer knows (larp's `game-dir.txt`, Raptor's
-  `game-path.txt`), else the one chosen in AmericasLauncher
+  `game-path.txt`, Clancy's `launcher.ini`), else the one chosen in AmericasLauncher
   (`GameExe`, else `GameFolder`, in its `config.json`: two folders above the build in a portable copy, or in
   `%LOCALAPPDATA%\AmericasLauncher`).
 - **VI:MP's loader** (`xinput1_4.dll`): for a layer that loads no mods by itself. The layer's program imports
