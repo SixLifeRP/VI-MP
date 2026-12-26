@@ -349,7 +349,10 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                     // An arbitrary newer client is not a substitute for the server's exact protocol version.
                     offer = try await clientUpdater.find(version: required)
                 } else {
-                    offer = try await clientUpdater.check(channel: current?.contains("-") == true ? .beta : .stable,
+                    // A beta of the launcher looks at the betas too, whatever client is here: the last stable one may
+                    // not run in the game layer yet.
+                    let versions = [current, Bundle.main.infoDictionary?["VIMPReleaseVersion"] as? String]
+                    offer = try await clientUpdater.check(channel: versions.contains { $0?.contains("-") == true } ? .beta : .stable,
                                                           currentVersion: current)
                 }
                 guard let offer else { return tell("info", required == nil ? "mac.update_current" : "mac.update_unavailable") }
