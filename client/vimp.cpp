@@ -1462,6 +1462,8 @@ struct Remote : anim::CopyFight {
     struct CarStats {
         int n = 0, snaps = 0, wheels = 0, still = 0, rotSet = 0, pushed = 0;  // frames on all wheels, left alone, rotation written, turned by a push
         int carried = 0;  // frames it was put at its pose: it did not move by itself
+        int leftOut = 0;  // frames longer than the game's step, and the metres it was moved for them (interp::leftOut)
+        double leftOutM = 0;
         double errSum = 0, errMax = 0, aglSum = 0, aglMax = 0, poseAglSum = 0, speedSum = 0;
         int spinN = 0;                        // frames its pose had a spin
         double yawSent = 0, yawShown = 0;     // how far its pose's spin turned it, and how far its copy turned (rad)
@@ -5624,6 +5626,18 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer
         vy = p.vel[1];
         vz = p.vel[2];
         ++rm.car.carried;
+    } else if (!still && !snap) {
+        const float left = interp::leftOut(frame, frame >= 55 ? MISC::GET_FRAME_TIME() : 0.0f);
+        const float part = interp::leftOutPart(errH, poseHoriz, left);
+        if (part > 0.0f) {
+            const Vector3 next = vec(cur.x + part * dx, cur.y + part * dy, cur.z + (grounded ? p.vel[2] * left : part * dz));
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, next, FALSE, FALSE, FALSE, -1.0f);
+            // What it was moved here is not a move of its own.
+            rm.carSpot[0] += part * dx;
+            rm.carSpot[1] += part * dy;
+            ++rm.car.leftOut;
+            rm.car.leftOutM += part * errH;
+        }
     }
     // V5: a copy left alone falls asleep, and the game runs no wheels on a car that sleeps: it burnt nothing out with its
     // driver's pedals in it. ACTIVATE_PHYSICS does not wake it; the pull to its place, written every frame, does.
@@ -5678,6 +5692,8 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer
              id, cs.errSum / cs.n, cs.errMax, cs.aglSum / cs.n, cs.aglMax, cs.poseAglSum / cs.n, cs.snaps, speed,
              cs.wheels * 100 / cs.n, cs.still * 100 / cs.n, cs.rotSet * 100 / cs.n, cs.pushed * 100 / cs.n);
         if (cs.carried) logf("car %u: carried %d%% of frames", id, cs.carried * 100 / cs.n);
+        if (cs.leftOut)
+            logf("car %u: %d of %d frames were longer than the game's step: moved %.1f m for them", id, cs.leftOut, cs.n, cs.leftOutM);
         if (rm.carAirN)
             logf("car %u: height as its pose's %d frames (car_air=pose: %s)", id, rm.carAirN, rm.carBoat == 1 ? "a boat" : "off its wheels");
         // Turning with its spin: the copy should turn as far as its pose's spin did, with the rotation

@@ -514,6 +514,29 @@ int main(int argc, char** argv) {
         }
     check(interp::standsMs(0) == 100 && interp::standsMs(30) == 100 && interp::standsMs(120) == 33 && interp::standsMs(400) == 30,
           "100 ms up to 40 m/s, less above");
+    // Frames longer than the game steps (a slow PC): the copy keeps up with its driver, and does not pass it.
+    {
+        check(interp::leftOut(33, 0.033f) == 0 && interp::leftOut(50, 0.02f) == 0 && interp::leftOut(66, 0.0665f) == 0,
+              "nothing left out at a usual frame rate");
+        check(interp::leftOut(700, 0.066f) == 0 && interp::leftOut(150, 0.0f) == 0, "nor after a stop, nor with no step known");
+        check(std::fabs(interp::leftOut(150, 0.066f) - 0.084f) < 1e-5f, "what a long frame leaves out");
+        check(interp::leftOutPart(0.5f, 25, 0.084f) == 1 && interp::leftOutPart(5, 1, 0.084f) == 0, "never past its pose; not at a crawl");
+        // As driveVehicle: the velocity is the driver's plus 4 times the gap, 12 m/s at most, and the game runs 66 ms of it.
+        auto behind = [](float speed, int frameMs, bool help) {
+            float gap = 0, most = 0;
+            for (int t = 0; t < 5000; t += frameMs) {
+                gap += speed * frameMs * 0.001f;
+                most = std::max(most, gap);
+                const float at = gap;
+                if (help) gap -= at * interp::leftOutPart(at, speed, interp::leftOut(frameMs, std::min(frameMs * 0.001f, 0.066f)));
+                gap -= (speed + std::min(4 * at, 12.0f)) * std::min(frameMs * 0.001f, 0.066f);
+            }
+            return most;
+        };
+        check(behind(25, 150, false) > 9.0f, "the fault: over 9 m behind at 7 frames a second");
+        for (int ms : {33, 66, 80, 100, 150, 200})
+            check(behind(25, ms, true) <= 25 * ms * 0.001f + 0.05f, "no further behind than the frame itself");
+    }
     check(interp::wakeFraction(0, 1, 25) == 1 && interp::wakeFraction(0.01f, 1, 25) == 1, "never overshoot a short gap");
     check(interp::wakeFraction(1.025f, 1, 25) == 1 && interp::wakeFraction(0.4f, 1, 101) == 1 &&
           interp::wakeFraction(0.4f, 1, 0) == 1, "ordinary recovery for large gaps or missing timing");
