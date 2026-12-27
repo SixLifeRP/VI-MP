@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 vimp-proto = { path = "../proto" }
 
 # The window (`vimp` with no command): the launcher/ page in a WebView2.
@@ -30,6 +31,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
     "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
     "Win32_Media_Audio", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
 ] }
 
 [build-dependencies]

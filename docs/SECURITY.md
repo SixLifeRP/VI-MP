@@ -20,7 +20,7 @@ Everything below is checked against the source; file references are to this repo
 | `vimp.exe ingame` | `vimp.dll`, the first time you press F2 in the game | off the screen | the launcher's own page, drawn in the game ([below](#the-launchers-page-in-the-game)); it ends with the game (`cli/src/ingame.rs`, `client/launcherpage.cpp`) |
 | `vimp.exe servers --public --tsv` | `vimp.dll`, inside the game (F2 > Servers) | no | reads the public list and asks each server for players and ping, prints them and exits (`cli/src/main.rs`, `client/lobby.h`) |
 | `vimp.exe play <server> --after-pid <game>` | `vimp.dll`, when you pick a server in F2 | no | waits for that game to close, then starts it again on the server, as Connect does |
-| `vimp.exe nui` | `vimp.dll`, inside the game | a transparent page over the game | shows a server resource's HTML page (Chromium from `nui-cef\`, or WebView2), talking to the game over a local-only socket (`cli/src/nui.rs`, `client/nui.cpp`). Once the game has ended it tells the server the player left (`cli/src/goodbye.rs`) |
+| `vimp.exe nui` | `vimp.dll`, inside the game | a transparent page over the game | shows a server resource's HTML page (with the Chromium in `nui-cef\`), talking to the game over a local-only socket (`cli/src/nui.rs`, `client/nui.cpp`). Once the game has ended it tells the server the player left (`cli/src/goodbye.rs`) |
 | `vimp-server.exe` | the window's Host server screen, `vimp host`, or you | no (from the window) | the server you host; it stops when the window closes; output in `server.log` (`cli/src/window.rs`) |
 | `curl.exe`, `tar.exe` (Windows' own, from System32) | the updater | no | download a release over HTTPS and unzip it; they run for seconds (`cli/src/update.rs`) |
 
@@ -37,8 +37,8 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   in a separate file for each configured server address and resource. Old unscoped files are left on disk but not
   imported automatically because they do not identify which server wrote them. `old\` holds the files of a second
   layer that lost to newer ones when VI:MP moved them here from the `mods` folders (`cli/src/clientdata.rs`).
-- **`nui-cef\` beside `vimp.exe`**: Chromium for resource pages, downloaded once from this version's GitHub release and
-  checked against the SHA-256 that came with the version ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)).
+- **`nui-cef\` beside `vimp.exe`**: Chromium for resource pages. Before a game starts, the files that are missing or
+  changed are downloaded from this version's GitHub release, each checked against the SHA-256 that came with the version ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)).
 - **`%LOCALAPPDATA%\ViMP\`**: `webview\`, `webview-ingame\`, `nui\` (WebView2's own data for the window, its page in the game and the
   resource pages) and
   `nui-cef\` (Chromium's), and
@@ -277,7 +277,7 @@ What a server's client files look like on the way and in the cache (`proto/src/s
   that player, in VI:MP or in FiveM. What must stay secret belongs in server scripts, which are never sent.
 - A client older than `HELLO_SEAL` is still sent the file key in the clear, as before.
 
-Pages run in Chromium (CEF, in its sandbox) or, while that is not installed, in WebView2. `cli/src/nui.rs` also checks
+Pages run in Chromium (CEF, in its sandbox); only a build by hand without it uses WebView2. `cli/src/nui.rs` also checks
 resource names and page paths. A page cannot download a file to the player's disk (0.3.10-beta.2 and before could, into the
 Downloads folder, without asking): `cli/src/nui.rs` refuses it in WebView2, and CEF allows none to a client without a
 download handler, as `experiments/nui-cef/cef_host.cpp` is. The links a page hands to the player's browser are at most one

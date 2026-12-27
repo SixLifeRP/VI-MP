@@ -289,7 +289,7 @@ The command runs once the script that asked has returned, so a resource may rest
 | Client scripts in vimp.dll | done (`client/scripts.cpp`) |
 | JS scripts | no (skipped with a warning) |
 | Voice (Mumble* functions) | state only, no audio yet |
-| NUI (resource HTML pages) | done: a WebView2 window over the game (`docs/NUI.md`) |
+| NUI (resource HTML pages) | done: Chromium, drawn in the game's frame (`docs/NUI.md`) |
 
 ## Saving data
 

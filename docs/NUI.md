@@ -39,8 +39,9 @@ to check manifest packaging.
 
 ## How resource pages work
 
-FiveM draws every resource's `ui_page` with a Chromium inside the game. VI:MP uses the WebView2 that Windows already
-has, in a window of its own over the game (decision of 2026-12-10, see FIVEM-COMPAT.md section 7):
+FiveM draws every resource's `ui_page` with a Chromium inside the game. So does VI:MP, with a Chromium (CEF) of its own
+that the launcher downloads ([NUI-CEF.md](NUI-CEF.md)). A build by hand without it uses the WebView2 that Windows already
+has; where the two differ, the steps below say how WebView2 does it:
 
 1. The server sends a resource's client files, and its `ui_page` path as one more file (`__vimp_ui_page`). An older
    client keeps that as a file nobody reads.
@@ -460,11 +461,11 @@ the F8 command. The layered-window fallback and the macOS launcher are not measu
 
 The pages are drawn into the game's own frame, FiveM-style, instead of in a
 window over it, and the game keeps the foreground the whole time: no hitch when a page takes or gives back the keyboard, and every
-key reaches the page from the game's own message queue (nothing is polled). There is no switch: the window mode above
-is what it falls back to. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
+key reaches the page from the game's own message queue (nothing is polled). There is no switch: with WebView2 the window mode above
+is what it falls back to; with CEF there is no other mode. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
 `SetCursorLocation` keep their meaning.
 
-WebView2 cannot render off-screen the way CEF's OSR does, so:
+CEF draws off-screen by itself ([NUI-CEF.md](NUI-CEF.md#how-the-pictures-reach-the-game)). WebView2 cannot, so there:
 
 1. vimp.dll starts `vimp nui ... --surface`. The helper keeps its WebView2 window off every monitor, never active,
    with Chromium's occlusion throttling off (an off-screen window would otherwise stop drawing), at the scale of the
@@ -664,5 +665,4 @@ mouse is picked from. Once the game is in front, the mouse is the game's again
 See the [NUI profiling guide and CEF evaluation](NUI-CEF.md) for a private test resource and
 the Windows workflow for recording a DevTools Performance trace. The
 standalone CEF preview does not run GTA. A separate sandboxed candidate integrates CEF with the
-existing resource bridge and game compositor; the stable build remains WebView2 until Windows
-acceptance passes.
+existing resource bridge and game compositor: it is what releases show pages with.

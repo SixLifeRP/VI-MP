@@ -2703,27 +2703,66 @@ impl Host {
         }
     }
 
-    /// The Chromium resource pages are shown with, when this version's is not here yet (chromium.rs). Playing does
-    /// not wait for it; an update that starts meanwhile stops it, and the next start goes on from there.
+    /// On opening: what this version's Chromium lacks (chromium.rs), so that it is here before anyone presses Connect,
+    /// which waits for it. Whatever `auto_update` says: it is a part of the version installed, not another one. An
+    /// update that starts meanwhile stops it, and the next start goes on from there.
     fn fetch_chromium(self: &Arc<Self>) {
         let dir = exe_dir();
-        let off = update::mode(Ctx::load().get("auto_update")) == "off";
-        if off || update::dev_build(&dir) {
+        if update::dev_build(&dir) {
             return;
         }
-        let Some(wanted) = crate::chromium::missing(&dir).filter(|_| !self.updating.load(Ordering::SeqCst)) else { return };
-        self.notice(
-            "info",
-            &format!(
-                "Downloading Chromium for servers' pages ({:.0} MB, only this once). You can play meanwhile.",
-                wanted.size as f64 / 1e6
-            ),
-        );
-        match crate::chromium::install(&dir, &wanted, |_, _| !self.updating.load(Ordering::SeqCst)) {
-            Ok(()) => self.notice("ok", "Chromium is ready: servers' pages use it from the next time you play."),
-            Err(_) if self.updating.load(Ordering::SeqCst) => {}
+        let say = |s: String| self.eval(format!("window.vimp.chromium&&window.vimp.chromium({s})"));
+        let r = crate::chromium::ensure(&dir, |done, total| {
+            say(format!("{{\"done\":{done},\"total\":{total}}}"));
+            !self.updating.load(Ordering::SeqCst)
+        });
+        match r {
+            Ok(came) => {
+                say("null".into());
+                if came {
+                    diag::log("Chromium: complete");
+                }
+            }
+            Err(_) if self.updating.load(Ordering::SeqCst) => say("null".into()),
             Err(e) => {
-                self.notice("bad", &format!("Chromium was not installed, so servers' pages keep using WebView2. VI:MP tries again when it opens. {e}"))
+                diag::log(&format!("Chromium: {e}"));
+                say(if crate::chromium::wine() { "null".into() } else { format!("{{\"error\":{}}}", jstr(&e)) });
+            }
+        }
+    }
+
+    /// Connect: every file of Chromium, with what is missing downloaded first. False: the player was told why not.
+    fn chromium_first(&self, log: &mut Vec<String>) -> bool {
+        let dir = exe_dir();
+        if update::dev_build(&dir) {
+            return true;
+        }
+        let mut last: Option<Instant> = None;
+        let r = crate::chromium::ensure(&dir, |done, total| {
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+                last = Some(Instant::now());
+                let part = if total == 0 { 1.0 } else { done as f64 / total as f64 };
+                let sub = format!("Servers' pages need it, only this once · {}", crate::chromium::megabytes(done, total));
+                self.join_progress("Downloading Chromium", &sub, 0.06 + 0.9 * part, log);
+            }
+            !self.updating.load(Ordering::SeqCst)
+        });
+        match r {
+            Ok(came) => {
+                if came {
+                    log.push("Chromium is complete".into());
+                }
+                self.eval("window.vimp.chromium&&window.vimp.chromium(null)".into()); // an earlier failure goes
+                true
+            }
+            Err(e) if crate::chromium::wine() => {
+                log.push(format!("Chromium: {e}"));
+                true
+            }
+            Err(e) => {
+                diag::log(&format!("Chromium: {e}"));
+                self.notice_key("bad", "cef.stop", &[("error", &e)], &format!("The game did not start: Chromium, which shows servers' pages, is not complete. {e}"));
+                false
             }
         }
     }
@@ -2790,6 +2829,12 @@ impl Host {
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
             diag::log(&format!("Connect: {label} ({addr}) as {name}"));
             me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
+            if !me.chromium_first(&mut log) {
+                me.stage.store(STAGE_NONE, Ordering::SeqCst);
+                me.set_session(STAGE_NONE, "", "");
+                let _ = me.refresh.send(());
+                return;
+            }
             me.prefetch(&addr, password.as_deref(), &mut log);
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());

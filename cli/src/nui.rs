@@ -1,5 +1,8 @@
 //! `vimp nui --port P --hwnd H --pid PID`: resource web pages (FiveM's NUI) over the game.
 //!
+//! Every release runs this inside the CEF helper (nui_backend.rs, docs/NUI-CEF.md): Chromium draws the pages off-screen,
+//! and nothing replaces it. As `vimp.exe nui`, only in a build by hand without `nui-cef\`, it uses WebView2 as below.
+//!
 //! vimp.dll starts this when a resource with a `ui_page` starts (client/nui.cpp). It is a borderless,
 //! transparent, topmost WebView2 window kept on the game's client area. It has no owner (issue #83, as
 //! ViceHook 0.3.4 did with its overlay): a window of this process owned by the game's window ties the input
@@ -125,6 +128,9 @@ const TO_MEDIA_REVOKE: u8 = 43;
 /// In-game mode: how long the capture may run, with a page shown, before its first picture; past it the window
 /// mode takes over (vimp.dll has not heard FROM_SURFACE yet, so it is still in the window mode).
 const FIRST_PICTURE_WAIT: Duration = Duration::from_secs(10);
+/// How many times in how long Chromium's page is started again before the game stays without pages.
+const CEF_RESTARTS: usize = 3;
+const CEF_RESTARTS_IN: Duration = Duration::from_secs(120);
 
 /// Maximum incoming TCP frame size (64 MiB): guards against a corrupt length field causing an OOM.
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -562,9 +568,10 @@ enum Ev {
     Frame(u8, Vec<Vec<u8>>),
     /// In-game mode: the game's keys and mouse (nui_surface.rs).
     Input(Vec<crate::nui_surface::InputEvent>),
-    CefSurface(crate::nui_surface::Announce),
-    CefFailed,
-    CefMessage(String),
+    /// CEF's, with the browser they are from (`start_cef`'s `round`): one that was replaced may still have some queued.
+    CefSurface(u32, crate::nui_surface::Announce),
+    CefFailed(u32),
+    CefMessage(u32, String),
     /// A page's `fetch` to a raw NUI callback, from CEF's request thread.
     CefRawCall(CefRawCall),
     /// A resource's iframe in CEF asks for devices: its name, its origin, 1 microphone | 2 webcam.
@@ -1066,15 +1073,22 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
         }));
     }
     let paint_count = Arc::new(AtomicU64::new(0));
-    let cef_mode = cef_api.is_some() && surface_mode;
+    // With CEF there is nothing else: neither WebView2 nor a window over the game (as FiveM). `cef_round`: how many
+    // browsers came before this one.
+    if cef_api.is_some() && !surface_mode {
+        return Err("nui: CEF draws the pages in the game only (--surface)".into());
+    }
+    let mut cef_round = 0u32;
+    let mut cef_restarts: Vec<std::time::Instant> = Vec::new();
     let views = game_view::shared(surface_mode);
-    let mut webview = if let Some(api) = cef_api.filter(|_| cef_mode) {
-        match start_cef(api, &window, &event_loop, files.clone(), personal.clone(), native.borrow().routes.clone(),
+    let cef_proxy = event_loop.create_proxy();
+    let mut webview = if let Some(api) = cef_api {
+        match start_cef(api, cef_round, &window, &cef_proxy, files.clone(), personal.clone(), native.borrow().routes.clone(),
                         (views.clone(), writer.clone()), frame_event.clone().expect("surface event"), paint_count.clone(), me_pid) {
             Ok(host) => Browser::Cef(host),
             Err(error) => {
-                send(&writer, FROM_LOG, &[b"backend", format!("CEF unavailable: {error}; using WebView2").as_bytes()]);
-                make_webview(&mut web, surface_mode)?
+                send(&writer, FROM_LOG, &[b"backend", format!("CEF did not start: {error}").as_bytes()]);
+                return Err(format!("nui: CEF did not start: {error}"));
             }
         }
     } else { make_webview(&mut web, surface_mode)? };
@@ -1302,15 +1316,15 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                     }
                 }
             }
-            Ev::CefSurface(a) => {
-                if matches!(webview, Browser::Cef(_)) && surface_on.get() {
+            Ev::CefSurface(round, a) => {
+                if round == cef_round && surface_on.get() {
                     surf_state.store(SURF_ANNOUNCED, Ordering::Release);
                     if let Some(trace) = &mut profile { trace.record(native_trace::Event::SurfaceReady); }
                     announce_surface(&writer, &a, &frame_event_name, &input_name, &input_event_name);
                 }
             }
-            Ev::CefMessage(msg) => {
-                if matches!(webview, Browser::Cef(_)) {
+            Ev::CefMessage(round, msg) => {
+                if round == cef_round {
                     match parse_ipc(&msg) {
                         Some(IpcMsg::RootReady) => {
                             if !root_ready {
@@ -1344,9 +1358,9 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                 }
             }
             Ev::CefMedia(name, origin, wanted, answer) => media.ask_cef(&name, &origin, wanted, answer),
-            Ev::CefFailed => {
-                if matches!(webview, Browser::Cef(_)) {
-                    fall_back = Some(("CEF renderer unavailable".into(), true));
+            Ev::CefFailed(round) => {
+                if round == cef_round {
+                    fall_back = Some(("Chromium's page process ended or its pictures cannot be read".into(), true));
                 }
             }
             Ev::RootReady => {
@@ -1434,45 +1448,53 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                         last = (0, 0, 0, 0);
                         scale = 0.0;
                         focus_dirty = true;
-                        let was_cef = matches!(webview, Browser::Cef(_));
-                        // Keep the negotiated VNUI/VNIN route where possible. A CEF failure has
-                        // not taken away the game's ability to composite a new WebView2 surface.
-                        let try_wgc = was_cef && !game_refused_surface;
-                        surf_state.store(if try_wgc { SURF_WAITING } else { SURF_OFF }, Ordering::Release);
-                        capture_failed = !try_wgc;
-                        surface_on.set(try_wgc);
-                        if was_cef {
+                        if let Some(api) = cef_api {
+                            // Another browser with the same pages, and no other engine. One that keeps failing, or a
+                            // game that cannot draw its pictures, leaves the game without pages.
+                            cef_restarts.retain(|t| t.elapsed() < CEF_RESTARTS_IN);
+                            if game_refused_surface || cef_restarts.len() >= CEF_RESTARTS {
+                                send(&writer, FROM_LOG, &[b"backend", format!("pages stay off: {why}").as_bytes()]);
+                                *flow = ControlFlow::Exit;
+                                return;
+                            }
+                            cef_restarts.push(std::time::Instant::now());
+                            send(&writer, FROM_LOG, &[b"backend", format!("starting Chromium's page again: {why}").as_bytes()]);
                             call_ids.lock().unwrap().pending.clear();
-                            match make_webview(&mut web, try_wgc) {
-                                Ok(fallback) => webview = fallback,
-                                Err(err) => {
-                                    send(&writer, FROM_LOG, &[b"backend", err.as_bytes()]);
+                            if let Browser::Cef(old) = &mut webview {
+                                old.close();
+                            }
+                            cef_round += 1;
+                            surf_state.store(SURF_WAITING, Ordering::Release);
+                            match start_cef(api, cef_round, &window, &cef_proxy, files.clone(), personal.clone(), native.borrow().routes.clone(),
+                                            (views.clone(), writer.clone()), frame_event.clone().expect("surface event"), paint_count.clone(), me_pid) {
+                                Ok(host) => {
+                                    host.hidden(true);
+                                    host.focus(focus.kb || focus.cursor);
+                                    webview = Browser::Cef(host);
+                                }
+                                Err(error) => {
+                                    send(&writer, FROM_LOG, &[b"backend", format!("pages stay off: CEF did not start again: {error}").as_bytes()]);
                                     *flow = ControlFlow::Exit;
                                     return;
                                 }
                             }
+                            media = media::cef(writer.clone());
                             root_ready = false;
                             pending_msgs = cef_replay.rebuild();
                             pending_bytes = pending_msgs.iter().map(RootMsg::size).sum();
                             queue_full_logged = false;
+                            return;
                         }
-                        if let Browser::WebView2(view) = &webview {
-                            if was_cef {
-                                game_view::install(view, writer.clone(), views.clone());
-                                media = media::install(view, writer.clone());
-                            }
-                            if !try_wgc { views.lock().unwrap().disable(); }
-                            if try_wgc { cdp(view, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#); }
-                            else { set_page_scale(view, 0.0); }
-                        }
-                        let mode = if try_wgc { "WebView2 in-game capture" } else { "WebView2 overlay window" };
-                        if tell_game || was_cef {
-                            let msg = format!("NUI switched to {mode}: {why}");
+                        surf_state.store(SURF_OFF, Ordering::Release);
+                        capture_failed = true;
+                        surface_on.set(false);
+                        views.lock().unwrap().disable();
+                        if let Browser::WebView2(view) = &webview { set_page_scale(view, 0.0); }
+                        if tell_game {
+                            let msg = format!("NUI switched to WebView2 overlay window: {why}");
                             send(&writer, FROM_LOG, &[b"backend", msg.as_bytes()]);
                         }
-                        // If WGC also fails after an announced CEF surface, the game must
-                        // release the old input route before the window can take it again.
-                        if !try_wgc && !game_refused_surface && surface_mode {
+                        if !game_refused_surface {
                             send(&writer, FROM_REQUEST_SURFACE_OFF, &[]);
                         }
                         return;
@@ -1499,7 +1521,9 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                             scale = wanted_scale;
                             let dip = |pixels: i32| ((pixels as f64 / scale).round() as i32).max(1);
                             if !host.resize(dip(viewport.0), dip(viewport.1), scale as f32) {
-                                fall_back = Some(("CEF could not resize".into(), true));
+                                // Larger than any picture it draws: the last one stays, stretched.
+                                let msg = format!("CEF cannot draw at {}x{} (scale {scale})", viewport.0, viewport.1);
+                                send(&writer, FROM_LOG, &[b"backend", msg.as_bytes()]);
                             }
                         }
                         return;
@@ -1889,18 +1913,18 @@ fn cef_resource(files: &ResourceStore, personal: &PersonalStore, request: cef::R
 
 #[allow(clippy::too_many_arguments)]
 fn start_cef(
-    api: cef::Api, window: &tao::window::Window, event_loop: &tao::event_loop::EventLoop<Ev>,
+    api: cef::Api, round: u32, window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Ev>,
     files: ResourceStore, personal: PersonalStore, routes: RawRoutes,
     (views, writer): (game_view::Shared, Arc<Mutex<TcpStream>>),
     frame_event: Arc<crate::nui_surface::Event>, paint_count: Arc<AtomicU64>, pid: u32,
 ) -> Result<cef::Host, &'static str> {
     use crate::nui_surface::{BgraPublisher, GpuFrames};
-    let surface = Arc::new(Mutex::new(BgraPublisher::new(format!("Local\\vimp-nui-cef-surface-{pid}"), frame_event)));
-    let paint_proxy = event_loop.create_proxy();
-    let gpu_proxy = event_loop.create_proxy();
-    let state_proxy = event_loop.create_proxy();
-    let messages = event_loop.create_proxy();
-    let (raw_proxy, media_proxy) = (event_loop.create_proxy(), event_loop.create_proxy());
+    let surface = Arc::new(Mutex::new(BgraPublisher::new(format!("Local\\vimp-nui-cef-surface-{pid}-{round}"), frame_event)));
+    let paint_proxy = proxy.clone();
+    let gpu_proxy = proxy.clone();
+    let state_proxy = proxy.clone();
+    let messages = proxy.clone();
+    let (raw_proxy, media_proxy) = (proxy.clone(), proxy.clone());
     let failed = Arc::new(AtomicBool::new(false));
     // Chromium's pictures as textures, copied on the GPU (nui_surface.rs). Without a device for them, pixels.
     let gpu = match GpuFrames::new() {
@@ -1920,7 +1944,7 @@ fn start_cef(
             if failed.load(Ordering::Relaxed) { return; }
             let (Ok(mut surface), Ok(mut gpu)) = (surface.lock(), gpu.lock()) else { return };
             let result = surface.publish_texture(&mut gpu, lent, |a| {
-                let _ = gpu_proxy.send_event(Ev::CefSurface(a));
+                let _ = gpu_proxy.send_event(Ev::CefSurface(round, a));
             });
             if let Some(why) = gpu.logged.take() {
                 send(&writer, FROM_LOG, &[b"backend", format!("CEF textures cannot be shared ({why}): pixels").as_bytes()]);
@@ -1929,14 +1953,14 @@ fn start_cef(
                 Ok(true) => { paint_count.fetch_add(1, Ordering::Relaxed); gpu.failures = 0; }
                 Ok(false) => {}
                 Err(e) => {
-                    // Chromium's texture cannot be read here at all: give the pages to WebView2.
+                    // Chromium's texture cannot be read here at all: another browser may do better.
                     gpu.failures += 1;
                     if gpu.failures == 1 {
                         send(&writer, FROM_LOG, &[b"backend", format!("CEF texture: {e}").as_bytes()]);
                     }
                     if gpu.failures >= 30 {
                         failed.store(true, Ordering::Relaxed);
-                        let _ = gpu_proxy.send_event(Ev::CefFailed);
+                        let _ = gpu_proxy.send_event(Ev::CefFailed(round));
                     }
                 }
             }
@@ -1955,14 +1979,14 @@ fn start_cef(
             if failed.load(Ordering::Relaxed) { return; }
             if let Ok(mut surface) = surface.lock() {
                 let result = surface.publish(pixels, width, height, width as usize * 4, |a| {
-                    let _ = paint_proxy.send_event(Ev::CefSurface(a));
+                    let _ = paint_proxy.send_event(Ev::CefSurface(round, a));
                 });
                 match result {
                     Ok(true) => { paint_count.fetch_add(1, Ordering::Relaxed); }
                     Ok(false) => {}
                     Err(_) => {
                         failed.store(true, Ordering::Relaxed);
-                        let _ = paint_proxy.send_event(Ev::CefFailed);
+                        let _ = paint_proxy.send_event(Ev::CefFailed(round));
                     }
                 }
             }
@@ -1990,9 +2014,9 @@ fn start_cef(
         media: Some(Box::new(move |name, origin, wanted, answer| {
             let _ = media_proxy.send_event(Ev::CefMedia(name.to_owned(), origin.to_owned(), wanted, answer));
         })),
-        message: Box::new(move |message| { let _ = messages.send_event(Ev::CefMessage(message.to_owned())); }),
+        message: Box::new(move |message| { let _ = messages.send_event(Ev::CefMessage(round, message.to_owned())); }),
         state: Box::new(move |state| {
-            if state < 0 { let _ = state_proxy.send_event(Ev::CefFailed); }
+            if state < 0 { let _ = state_proxy.send_event(Ev::CefFailed(round)); }
         }),
         log: Box::new(move |_severity, _message| {
             // Console content is available in DevTools; never flood the host IPC or log resource data.

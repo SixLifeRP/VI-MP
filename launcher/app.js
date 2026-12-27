@@ -42,6 +42,7 @@
 //                    ingame (the game's .exe is open) | running (older hosts: it runs, the server does not say).
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
+//                    -> window.vimp.chromium({ done, total } | { error } | null)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel, checkHealth })
 //                    status: checking|current|available|pinned|downloading|installing|restarting|updated|error|off|dev
 //                    (updated: the new files are in place but it could not restart by itself: Restart now)
@@ -1586,7 +1587,7 @@
         <div class="upd-btns"><div class="connect" id="upd-restart2"><span>${esc(t('updb.restart'))}</span></div></div>`;
       return;
     }
-    if (!(busy || (u.status === 'available' && !st.updHidden))) { bar.hidden = true; return; }
+    if (!(busy || (u.status === 'available' && !st.updHidden))) return drawChromium(bar);
     // The release notes: their first lines, as text.
     const notes = String(u.notes || '').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).filter(Boolean).slice(0, 4);
     bar.hidden = false;
@@ -1596,6 +1597,17 @@
         ${u.error ? `<div class="upd-err">${esc(u.error)}</div>` : ''}
         <div class="upd-btns"><div class="connect" id="upd-install2"><span>${esc(t('updb.now'))}</span></div><div class="btn2 ghost" id="upd-later">${esc(t('updb.later'))}</div></div>
         <div class="upd-foot">${esc(t(hosting() ? 'updb.foot.hosting' : 'updb.foot'))}</div>`}`;
+  }
+
+  // What servers' pages are shown with, while it downloads (or why it could not), in the update's place.
+  function drawChromium(bar) {
+    const c = st.chromium;
+    bar.hidden = !c || !!(st.join && !c.error);
+    if (bar.hidden) return;
+    const mb = (n) => Math.round((n || 0) / 1e6);
+    bar.innerHTML = `<div class="upd-head"><b>Chromium</b><span>${esc(t(c.error ? 'cef.failed' : 'cef.downloading', { done: mb(c.done), total: mb(c.total) }))}</span></div>
+      ${c.error ? `<div class="upd-err">${esc(c.error)}</div>` : `<div class="upd-bar"><i style="width:${pct(c.total ? c.done / c.total : 0)}"></i></div>`}
+      <div class="upd-foot">${esc(t(c.error ? 'cef.failed.foot' : 'cef.foot'))}</div>`;
   }
 
   // The phase: join.phase.<id>. The page's own steps say theirs; the host's (in English) are read.
@@ -2155,7 +2167,7 @@
       const worded = !!n.key && (mac || n.key in I18N.en);
       if (worded) n = { ...n, text: t(n.key, n.vars) };
       if (st.join) {
-        if (n.kind === 'bad') return endJoin(n.text, worded && !mac);
+        if (n.kind === 'bad') return endJoin(n.text, n.key === 'join.err.nodata' && !mac);
         if (n.kind === 'ok' && /game|starting/i.test(n.text || '')) {
           st.join.progress = Math.max(st.join.progress || 0, 0.94);
           st.join.log = [...(st.join.log || []), n.text];
@@ -2184,6 +2196,8 @@
         if (u[k] && st.info.settings) st.info.settings[id] = u[k];
       });
     },
+    // Chromium, which every server's pages need: { done, total } in bytes, { error }, or null once it is complete.
+    chromium(c) { st.chromium = c; drawUpdate(); },
     versions(v) {
       st.versions = v;
       drawVersionRow();

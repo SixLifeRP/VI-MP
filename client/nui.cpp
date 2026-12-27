@@ -73,8 +73,8 @@ void (*g_log)(const char*) = nullptr;
 SOCKET g_listen = INVALID_SOCKET, g_sock = INVALID_SOCKET;
 HANDLE g_proc = nullptr;
 DWORD g_procId = 0;
-bool g_cefAttempt = false;
-bool g_triedCef = false;
+std::string g_cefExe;      // Chromium's helper, when it is the one started
+bool g_cefAgain = false;   // it was started twice
 uint64_t g_helperStartedAt = 0;
 bool g_failed = false;     // the helper could not start: no pages this session (said once)
 std::string g_out, g_in;   // bytes waiting to go, bytes read and not yet a whole frame
@@ -226,23 +226,25 @@ std::string stampOf(const std::string& path, const std::string& key) {
     return {};
 }
 
-// CEF, when it is whole beside the launcher. The launcher downloads Chromium apart (cli/src/chromium.rs): while it is
-// missing, or is another one than these DLLs were built for, the pages use WebView2. A build by hand has no
-// chromium.txt and is taken as it is.
-std::string preferredHelper() {
-    if (!g_ingameWanted || g_triedCef) return g_exe;
+// Chromium's helper beside vimp.exe. A release (it has chromium.txt) shows pages with nothing else: the launcher
+// downloads what is missing before a game starts (cli/src/chromium.rs), so `why` it cannot be used is an install that
+// broke since. A build by hand without it uses vimp.exe itself (WebView2), and a Mac its own (VIMP_NUI_HOST).
+std::string chromiumHelper(std::string& why) {
     const size_t slash = g_exe.find_last_of("\\/");
-    if (slash == std::string::npos) return g_exe;
+    if (slash == std::string::npos) return {};
     const std::string root = g_exe.substr(0, slash + 1) + "nui-cef\\";
+    const bool release = helperAttributes(root + "chromium.txt") != INVALID_FILE_ATTRIBUTES;
     for (const char* name : {"vimp_nui_game.exe", "vimp_nui_game.dll", "vimp_nui_backend.dll", "libcef.dll"}) {
         const DWORD attrs = helperAttributes(root + name);
-        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return g_exe;
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (release) why = std::string("nui-cef\\") + name + " is missing";
+        return {};
     }
-    if (helperAttributes(root + "chromium.txt") != INVALID_FILE_ATTRIBUTES) {
+    if (release) {
         const std::string wanted = stampOf(root + "chromium.txt", "version=");
         if (wanted.empty() || stampOf(root + "chromium-installed.txt", "") != wanted) {
-            log("Chromium for pages is not here yet (the launcher downloads it): using WebView2");
-            return g_exe;
+            why = "it is not complete";
+            return {};
         }
     }
     return root + "vimp_nui_game.exe";
@@ -291,25 +293,37 @@ bool spawnHelper(const std::string& executable, HWND game, uint16_t port, bool o
     return true;
 }
 
-bool fallbackBeforeConnection() {
-    if (!g_cefAttempt || g_listen == INVALID_SOCKET) return false;
-    g_cefAttempt = false;
+// Chromium's helper ended, or says nothing, before it connected: once more, with the resource files still in the queue.
+bool againBeforeConnection() {
+    if (g_cefExe.empty() || g_cefAgain || g_listen == INVALID_SOCKET) return false;
+    g_cefAgain = true;
     if (g_proc) CloseHandle(g_proc);
     g_proc = nullptr;
     g_procId = 0;
     uint16_t port = 0;
     // Use a fresh listener in case a failed process already queued a connection.
     if (!gameListener(port)) return false;
-    log("CEF did not connect; starting WebView2 without losing queued resource files");
-    return spawnHelper(g_exe, findGameHwnd(), port, g_devtoolsOff && g_devtoolsOff());
+    log("Chromium did not connect; starting it once more");
+    return spawnHelper(g_cefExe, findGameHwnd(), port, g_devtoolsOff && g_devtoolsOff());
 }
 
-// Open one game-owned listener. If CEF cannot start, keep the unsent queue for WebView2.
+// Open one game-owned listener and start the program that shows the pages.
 void start() {
     if (g_proc || g_failed) return;
     if (g_exe.empty() || helperAttributes(g_exe) == INVALID_FILE_ATTRIBUTES) {
         g_failed = true;
         log("no vimp.exe to show resource pages (nui_host in vimp.ini, or VIMP_NUI_HOST); pages stay off");
+        return;
+    }
+    std::string why;
+    g_cefExe = chromiumHelper(why);
+    if (!g_cefExe.empty() && !g_ingameWanted) {
+        why = "the game cannot draw its pictures";
+        g_cefExe.clear();
+    }
+    if (!why.empty()) {
+        g_failed = true;
+        log("pages stay off, Chromium cannot show them: " + why + ". Start the game from the VI:MP launcher, which repairs it");
         return;
     }
     uint16_t port = 0;
@@ -318,11 +332,9 @@ void start() {
         log("cannot open a local port for the pages");
         return;
     }
-    const std::string exe = preferredHelper();
-    g_cefAttempt = exe != g_exe;
-    g_triedCef = g_triedCef || g_cefAttempt;
-    if (spawnHelper(exe, findGameHwnd(), port, g_devtoolsOff && g_devtoolsOff()) ||
-        fallbackBeforeConnection()) return;
+    g_cefAgain = false;
+    if (spawnHelper(g_cefExe.empty() ? g_exe : g_cefExe, findGameHwnd(), port, g_devtoolsOff && g_devtoolsOff()) ||
+        againBeforeConnection()) return;
     g_failed = true;
     closesocket(g_listen);
     g_listen = INVALID_SOCKET;
@@ -393,7 +405,7 @@ void surfaceOff(const std::string& why) {
     g_ingameWanted = false;  // a later FROM_SURFACE (a picture in flight) is ignored
     nuisurf::setShown(false);
     nuisurf::setFocus(nuisurf::Focus{});
-    log("in-game pages off: " + why + "; pages are shown in the window over the game");
+    log("in-game pages off: " + why + (g_cefExe.empty() ? "; pages are shown in the window over the game" : "; Chromium has nowhere else to show them"));
     frame(TO_SURFACE_OFF, {});
     if (!g_focusRes.empty()) sendFocus(g_focusRes, g_kb, g_cursor, keepInputOf(g_focusRes));
 }
@@ -482,8 +494,7 @@ std::string pendingFramesForTest() { return g_out; }
 void init(const std::string& hostExe, void (*logFn)(const char*), bool ingame, int cursorMode, bool inFrame,
           bool (*devtoolsOff)()) {
     g_exe = hostExe;
-    g_triedCef = false;
-    g_cefAttempt = false;
+    g_cefExe.clear();
     g_log = logFn;
     g_devtoolsOff = devtoolsOff;
     g_ingameWanted = ingame;
@@ -664,16 +675,16 @@ void poll(const std::function<void(const std::string&, const std::string&, const
     if (g_sock == INVALID_SOCKET) {
         DWORD code = 0;
         if (GetExitCodeProcess(g_proc, &code) && code != STILL_ACTIVE) {
-            if (fallbackBeforeConnection()) return;
+            if (againBeforeConnection()) return;
             closeAll(("the page window ended (code " + std::to_string(code) + ") before it connected").c_str());
             return;
         }
         SOCKET s = accept(g_listen, nullptr, nullptr);
         if (s == INVALID_SOCKET) {
-            constexpr uint64_t startupDeadlineMs = 20000;
-            if (g_cefAttempt && GetTickCount64() - g_helperStartedAt > startupDeadlineMs) {
+            constexpr uint64_t startupDeadlineMs = 60000;  // a slow disk, or an antivirus reading 300 MB of it first
+            if (!g_cefExe.empty() && GetTickCount64() - g_helperStartedAt > startupDeadlineMs) {
                 TerminateProcess(g_proc, 1);
-                if (!fallbackBeforeConnection()) closeAll("CEF startup timed out; WebView2 did not start");
+                if (!againBeforeConnection()) closeAll("Chromium did not start in time; pages stay off");
             }
             return;
         }

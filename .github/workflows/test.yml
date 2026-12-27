@@ -149,6 +149,9 @@ jobs:
           python3 -B -m unittest discover -s tools/nui-preview -v
           node --test tools/nui-preview/bridge.test.cjs
 
+      - name: The list of Chromium's files the launcher downloads
+        run: python3 -B tools/test_chromium_index.py
+
       - name: Authored map preview (offline)
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/map_preview" tools/map_preview.cpp

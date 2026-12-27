@@ -8,25 +8,26 @@ producer**, not the launcher UI, Lua APIs, game network protocol, or the existin
 
 | Path | Scope | Evidence required |
 |---|---|---|
-| WebView2 (fallback) | WebView2; the page runs in the existing game helper. F8 `nui_devtools` inspects actual resources. | Run the NUI lab in an isolated Windows game session. |
+| WebView2 (builds by hand) | WebView2, when there is no `nui-cef\` beside `vimp.exe`; the page runs in the existing game helper. F8 `nui_devtools` inspects actual resources. | Run the NUI lab in an isolated Windows game session. |
 | CEF preview | Independent Windows helper, built separately; synthetic content and native Chromium DevTools. | Hosted smoke verifies startup, pixels and shutdown; manual preview verifies DevTools and input. |
-| Integrated CEF (releases) | CEF renders the existing root, shares premultiplied BGRA with the game's compositor, and uses the existing VI:MP resource and input protocols. | Windows helper gate plus the same live lab against both backends, including resource bridge, focus, composition and fallback. |
-| GPU accelerated CEF (releases) | Chromium draws into shared D3D11 textures; the helper copies each one on the GPU into a ring of three textures the game opens, so no pixel crosses the processor. Pixels remain the fallback, then WebView2. | `nui_bench` (below) against WebView2, the popup check, and the game's log line saying which way the pictures come. |
+| Integrated CEF (releases) | CEF renders the existing root, shares premultiplied BGRA with the game's compositor, and uses the existing VI:MP resource and input protocols. | Windows helper gate plus the same live lab against both backends, including resource bridge, focus, composition and starting again. |
+| GPU accelerated CEF (releases) | Chromium draws into shared D3D11 textures; the helper copies each one on the GPU into a ring of three textures the game opens, so no pixel crosses the processor. Pixels remain the fallback. | `nui_bench` (below) against WebView2, the popup check, and the game's log line saying which way the pictures come. |
 
 The standalone preview does not modify the installed launcher or game, join a server, or provide
 the VI:MP resource bridge. The **game helper** has that bridge, keeps the same F8 commands and Lua API, and is what
-releases use: the launcher downloads Chromium once ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)) and the
-client shows pages with it from the next game start. There is no setting. While Chromium is missing, incomplete or
-not the version VI:MP's DLLs were built for, the pages use WebView2.
+releases use, and the only thing they use: the launcher downloads what is missing of Chromium before a game starts
+([UPDATES.md](UPDATES.md#chromium-for-resource-pages)). There is no setting and, as in FiveM, no other browser to fall
+back to.
 The live game view (WebGL/WebRTC) works in both: WebView2 shares a buffer with the page, CEF answers a request
 to the page's own origin.
 
 The game candidate loads CEF through its Windows sandbox bootstrap, preserves a separate profile under
 `%LOCALAPPDATA%\ViMP\nui-cef`, and keeps resource storage origin-scoped. WebView2 cache/storage is not
-imported. If the helper cannot start or connect, the game keeps the resource queue for WebView2.
-If CEF reports a renderer failure in an active helper, the candidate tries the existing WebView2
-capture path before giving up to the window mode. It rebuilds loaded pages and focus, not past UI
-events that could trigger a second callback. Whole-helper crash recovery after connecting is not
+imported. If the helper does not connect within 60 seconds, or ends before it does, the game starts it once more and
+keeps the resource queue for it. If CEF reports a renderer failure, or its pictures cannot be read, the helper closes that
+browser and opens another one, at most three times in two minutes (`CEF_RESTARTS` in `cli/src/nui.rs`); after that, or
+when the game cannot draw the pictures, the pages stay off and `vimp.log` says why. A new browser gets the loaded pages
+and the focus again, not past UI events that could trigger a second callback. Whole-helper crash recovery after connecting is not
 equivalent to renderer recovery; that case releases controls and must be validated separately.
 The game retains its existing protocol; the mode transition and profile command use only local helper IPC.
 
@@ -43,7 +44,7 @@ slots as before. Both log which way the pictures come.
 
 A picture can be up to 8192 x 4320 pixels in area, whatever its shape (16:10, ultrawide, portrait), at a Windows
 scale of 50% to 400%. The limit is written twice and both must agree: `experiments/nui-cef/viewport.h` for the CEF
-host, `MAX_DIRECT_PIXELS` in `cli/src/nui_surface.rs` for the launcher. A larger game window falls back to WebView2.
+host, `MAX_DIRECT_PIXELS` in `cli/src/nui_surface.rs` for the launcher. In a larger game window the last picture is stretched.
 
 `client/nui_bench.cpp` measures it without the game: a stand-in D3D12 window, a page that paints its frame number
 and the time of its last paint, and simulated mouse and keys (it never moves the real mouse). It runs one helper
@@ -102,7 +103,7 @@ The [Windows candidate workflow](../.github/workflows/nui-cef-preview.yml) build
 and runs a [no-game helper gate](../tools/nui-integration/README.md). The gate checks the actual
 helper process, HTTP assets, messages, callbacks, per-resource storage, input and a BGRA sentinel.
 Use its separate candidate artifact to test GTA; do not overwrite a working installation. Confirm
-the client log says `CEF off-screen`; if it says WebView2, note the fallback reason and do not
+the client log says `CEF off-screen`; if it says WebView2, it is a build without `nui-cef\`: do not
 count the run as CEF. For a baseline, use the normal VI:MP build and the same lab and graphics
 settings. The lab starts on 127.0.0.1, does not advertise itself, and does not require any game
 file redistribution.

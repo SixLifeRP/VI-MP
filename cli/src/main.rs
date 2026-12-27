@@ -1203,6 +1203,37 @@ fn play_with(version: &str) -> ExitCode {
     }
 }
 
+/// Servers' pages are shown with Chromium and nothing else, so no game starts before all of it is here (chromium.rs).
+/// `dry`: only says whether it is.
+fn have_chromium(dry: bool) -> Result<(), String> {
+    let dir = exe_dir();
+    if update::dev_build(&dir) {
+        return Ok(());
+    }
+    let r = if dry {
+        chromium::ready(&dir).and_then(|r| if r { Ok(()) } else { Err("open the VI:MP launcher, which downloads it, and try again".into()) })
+    } else {
+        let mut last: Option<Instant> = None;
+        chromium::ensure(&dir, |done, total| {
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                last = Some(Instant::now());
+                println!("  downloading Chromium, for servers' pages: {}", chromium::megabytes(done, total));
+            }
+            true
+        })
+        .map(|_| ())
+    };
+    match r {
+        // Under Wine the game's pages are shown with something else (macOS) or not at all, as before.
+        Err(e) if chromium::wine() => {
+            println!("  Chromium: {e}");
+            Ok(())
+        }
+        Err(e) => Err(format!("Chromium, which shows servers' pages, is not complete: {e}")),
+        Ok(()) => Ok(()),
+    }
+}
+
 fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // The flags, by the layers' common names (DATA_DIR...); each becomes the layer's own variable below.
     let mut flags: Vec<(String, String)> = Vec::new();
@@ -1318,6 +1349,10 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
                 update::current()
             ));
         }
+    }
+
+    if let Err(e) = have_chromium(dry) {
+        return fail(e);
     }
 
     // The environment: what we were given (a launcher's LARP_*), then the flags, then VI:MP's. The common names

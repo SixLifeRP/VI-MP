@@ -1,6 +1,6 @@
-// NUI: resource web pages (FiveM's `ui_page`) over the game. The browser is not in the game: vimp.exe
-// (`vimp nui`, cli/src/nui.rs) shows the pages in a transparent WebView2 window kept over the game's
-// window, and talks to vimp.dll over a local TCP socket. scripts.cpp drives this; everything here runs
+// NUI: resource web pages (FiveM's `ui_page`) over the game. The browser is not in the game: a helper (`vimp nui`,
+// cli/src/nui.rs) shows the pages with Chromium (nui-cef\, docs/NUI-CEF.md; WebView2 only in a build by hand without
+// it), and talks to vimp.dll over a local TCP socket. scripts.cpp drives this; everything here runs
 // on the game's script thread, never blocks, and does nothing until a resource with a page starts.
 //
 // Frames on the socket (both ways): u32 length, then the body: u8 kind, then its fields, each a u32
@@ -129,7 +129,7 @@ void mediaInit(const std::string& file, const std::string& server);
 nui_media::Permissions& media();
 // While the player answers a page in the F2 menu, the page that holds the keyboard does not get it.
 void suspendKeyboard(bool on);
-// Opens WebView2 DevTools for active resource pages (`nui_devtools` in F8). False if no page window is running.
+// Opens DevTools for active resource pages (`nui_devtools` in F8). False if no page window is running.
 bool openDevTools();
 // Toggles a bounded native NUI timing trace. No effect when server diagnostics are disabled.
 bool toggleProfile();

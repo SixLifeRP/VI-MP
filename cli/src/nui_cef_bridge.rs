@@ -86,6 +86,7 @@ pub(crate) struct ApiV1 {
 
 /// Checked, non-null API copied from the bootstrap's function table.
 /// Not Send/Sync: calls must be made on the thread that owns CEF.
+#[derive(Clone, Copy)]
 pub(crate) struct Api {
     create: Create,
     post_json: PostJson,

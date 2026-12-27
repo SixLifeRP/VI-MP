@@ -127,19 +127,26 @@ The same zip can be built by hand: `tools\build.cmd`, then
 
 ## Chromium for resource pages
 
-Servers' pages are shown with Chromium (CEF, [NUI-CEF.md](NUI-CEF.md)): about 190 MB zipped and 430 MB on disk, which
-change only when `experiments/nui-cef/cef-pinned.cmake` moves to another CEF. So it is not in the main zip nor in the
-installer, and updates stay small:
+Servers' pages are shown with Chromium (CEF, [NUI-CEF.md](NUI-CEF.md)) and with nothing else: about 190 MB zipped and
+430 MB on disk, which change only when `experiments/nui-cef/cef-pinned.cmake` moves to another CEF. So it is not in the
+main zip nor in the installer, and updates stay small. The launcher downloads it, file by file:
 
-- The main zip has `nui-cef\` with VI:MP's own two DLLs and `chromium.txt`: the CEF version they were built for, and
-  the name, size and SHA-256 of the Chromium zip. `tools/package-release.ps1` writes it.
-- When the window opens and that version is not in place, the launcher downloads the zip from its own version's release
-  in the background (`cli/src/chromium.rs`), checks size and SHA-256, unzips it into `nui-cef\` and writes
-  `chromium-installed.txt` last. A cut download goes on from where it stopped, at the next start too. Playing does not
-  wait for it.
-- The client uses Chromium only when both files name the same version (`client/nui.cpp`, `preferredHelper`). Until then,
-  or if the download fails, pages use WebView2.
-- `auto_update=off` downloads nothing, Chromium included, and neither does `vimp play` by itself: the window does.
+- The main zip has `nui-cef\` with VI:MP's own two DLLs and `chromium.txt`: the CEF version they were built for, the
+  name, size and SHA-256 of the Chromium zip, and one `file=` line for each file in it: its SHA-256, its size, and where
+  its packed bytes are in that zip. `tools/chromium_index.py` writes it, from `tools/package-release.ps1`.
+- The launcher (`cli/src/chromium.rs`) compares `nui-cef\` with that list. A file that is missing or is not what the
+  list says is downloaded by itself, by asking the release's zip for its bytes (an HTTP range; files that are together
+  come with one request), unpacked and checked, and put in place once every one is good. A cut download goes on from
+  where it stopped, at the next start too. `chromium-installed.txt` is written last: the version, and what each file was
+  like when it was checked, so only one that has changed since is read whole again.
+- It does so when the window opens, with the progress in a box, and again before each start of the game: Connect waits
+  for it, and so do `vimp play` and other launchers that use it. When it cannot be completed the game does not start, and
+  the message says why. `vimp play --dry-run` only says whether it is complete.
+- `auto_update=off` does not stop it: it is a part of the version that is installed, not another version.
+- The client (`client/nui.cpp`, `chromiumHelper`) starts Chromium only when it is complete; otherwise the server's pages
+  stay off and `vimp.log` says why. It never uses WebView2 instead.
+- A build by hand has no `chromium.txt`: nothing is downloaded, and its pages use what is beside `vimp.exe` (CEF in
+  `nui-cef\`, or WebView2). Under Wine a download that fails does not stop the game.
 - Every release must carry the Chromium zip, also when its version did not change: new players get it from there.
 
 To test it without GitHub, set `VIMP_CHROMIUM_URL` to a `file:///` address together with `VIMP_UPDATE_URL`. The ignored

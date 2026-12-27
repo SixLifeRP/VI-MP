@@ -11,8 +11,8 @@
 # them). Its name must not end with -windows-x64.zip: the updater takes the first asset that does.
 # Chromium (CEF) for resource pages, from <NuiCef> (experiments/nui-cef installed with VIMP_NUI_CEF_GAME=ON), goes the
 # same way: <Out>\VI-MP-chromium-<CEF version>-x64.zip, about 200 MB. VI:MP's own two DLLs stay in the main zip with
-# nui-cef\chromium.txt, which names the Chromium zip with its SHA-256; the launcher downloads it once
-# (cli/src/chromium.rs) and again only when that version changes.
+# nui-cef\chromium.txt (tools/chromium_index.py, Python 3.11), which names the Chromium zip and every file in it with its
+# SHA-256; the launcher downloads the files it lacks before anyone plays (cli/src/chromium.rs).
 # The server alone (vimp-server.exe, start.bat, an example server listening on 7788, the C# host, licences) goes into
 # <Out>\VI-MP-server-v<Version>-win64.zip, for people who host without the launcher; tools/package-server.sh makes
 # the Linux ones in the release workflow. It must not end with -windows-x64.zip either.
@@ -142,7 +142,8 @@ Remove-Item "$cef\nui-cef\vimp_nui_cef.*"  # the preview program, not the game's
 Push-Location $cef
 try { tar.exe -a -c -f $cefZip nui-cef; if ($LASTEXITCODE) { throw "tar failed (chromium)" } } finally { Pop-Location }
 $cefSum = (Get-FileHash $cefZip -Algorithm SHA256).Hash.ToLower()
-[IO.File]::WriteAllLines("$dir\nui-cef\chromium.txt", @("version=$cefVersion", "asset=$cefName.zip", "size=$((Get-Item $cefZip).Length)", "sha256=$cefSum"))
+python "$root\tools\chromium_index.py" $cefVersion $cefZip "$dir\nui-cef\chromium.txt"
+if ($LASTEXITCODE) { throw 'chromium_index.py failed' }
 
 # Zip with the folder at its root (tar.exe makes standard zips with forward slashes)
 Push-Location $Out

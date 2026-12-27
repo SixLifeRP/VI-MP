@@ -20,7 +20,7 @@ from [FIVEM-NATIVES.md](FIVEM-NATIVES.md), which `tools/compat_report.py` genera
 | FiveM's own functions | [Counts by side](FIVEM-NATIVES.md) | Entity functions depend on which data is synced |
 | State bags | Player, global, entity | Fully possible |
 | Resources | `fxmanifest` (run as Lua), `server.cfg`, hot `restart`/`ensure`/`start`/`stop`/`refresh` | Possible. Missing: cached download |
-| NUI | WebView2 window over the game: `ui_page`, `loadscreen`, messages, callbacks, focus | Done for menus, HUDs, loading screens and pages on objects (DUI). No runtime textures |
+| NUI | Chromium (CEF), drawn in the game's frame: `ui_page`, `loadscreen`, messages, callbacks, focus | Done for menus, HUDs, loading screens and pages on objects (DUI). No runtime textures |
 | Voice | Functions that only keep state | Possible with our own voice. It will not be real Mumble |
 | Entities and OneSync | Players synced by hand | Partial. There is no game netcode: each thing is synced separately |
 | ACE permissions | Done | Complete |
@@ -588,7 +588,7 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 3. The server's entity registry, network identifiers and routing buckets.
 4. CfxLua with native vectors: done.
 5. Native `oxmysql` and `PerformHttpRequest`.
-6. NUI with WebView2: done (`docs/NUI.md`).
+6. NUI: done, first with WebView2 and now with CEF (`docs/NUI.md`).
 7. Emulated natives in batches: entity creation, blips, text and markers, controls.
 8. JavaScript ([JAVASCRIPT.md](JAVASCRIPT.md)): done, server in Node and client in V8 (`js`, off by default). C#
    ([CSHARP.md](CSHARP.md)): done, server and client, in .NET 10. Then txAdmin.
@@ -597,7 +597,7 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 
 2026-12-10:
 
-1. **NUI: WebView2 for now.** Technical debt noted: move to CEF as FiveM does, for resources that depend on CEF's
+1. **NUI: WebView2 for now** (since 2026-12-26 only CEF, as FiveM: `docs/NUI-CEF.md`). Technical debt noted: move to CEF as FiveM does, for resources that depend on CEF's
    details.
 2. **Identity: a per-install `license:`.** Done. `vimp.dll` makes a key once (`%LOCALAPPDATA%\VIMP\license.key`)
    and says it in HELLO; the server publishes only its SHA-256 cut to 40 hex digits, as `license:` and `license2:`,
