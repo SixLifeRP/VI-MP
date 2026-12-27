@@ -86,6 +86,8 @@ sound and video in a page.
 - VI:MP's own interface (chat, player list, name tags) is not part of this: it is drawn by
   `vimp.asi` with Direct2D, which is a separate problem under Wine.
 
+An experiment that draws the pages with Chromium instead is in [`cef/`](cef/README.md); the app does not use it.
+
 ## Test without the game
 
 ```sh
