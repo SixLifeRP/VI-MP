@@ -98,6 +98,7 @@ enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_STA
                  KIND_HELLO_SEAL = 61, KIND_FILE_KEY_SEALED = 62, KIND_FILE_SEALED = 63 };
 constexpr int kFromServer = 65535;
 // The file that holds a resource's ui_page path (server/src/manager.rs, UI_PAGE_FILE).
+const char* const kUiFpsFile = "__vimp_ui_fps";    // its ui_page_fps (UI_FPS_FILE)
 const char* const kUiPageFile = "__vimp_ui_page";  // `source` of an event from the server, as in FiveM
 const char* const kMapsFile = "__vimp_maps";  // the paths of its `map` files, one a line (server/src/manager.rs)
 // It is the server's loading screen: its page, and `manual` (server/src/manager.rs, LOADSCREEN_FILE; loadscreen.h).
@@ -4183,8 +4184,10 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         auto pg = files.find(kUiPageFile);
         if (pg != files.end() && !lsShown) {
             std::string page = script_guard::normalizedPagePath(pg->second);
-            if (script_guard::validResourceFile(page)) nui::page(name, page, files);
-            else logLine("scripts: " + name + ": ui_page refused");
+            if (script_guard::validResourceFile(page)) {
+                auto fps = files.find(kUiFpsFile);
+                nui::page(name, page, files, fps == files.end() ? 0 : std::clamp(atoi(fps->second.c_str()), 0, 120));
+            } else logLine("scripts: " + name + ": ui_page refused");
         }
         // Its map files: placed by distance from now on (vimp.cpp), until it stops.
         auto mp = files.find(kMapsFile);

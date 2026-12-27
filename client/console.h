@@ -175,6 +175,7 @@ void onResmon(const std::vector<uint8_t>& body) {
 }
 
 void resmonStep(uint64_t now) {
+    nui::watchUse(g_resmon);
     if (!g_resmon) return;
     if (now - g_mineAt >= 500) {
         g_mineAt = now;
@@ -237,6 +238,45 @@ void resmonTable(float x, float& y, float w, const char* title, const char* unit
     y += rowH;
 }
 
+// What Chromium takes for each resource's page.
+void pagesTable(float x, float& y, float w) {
+    using namespace kit;
+    const float px = std::round(u(15)), rowH = u(20), cMem = x + w - u(12), cCpu = cMem - u(96);
+    text("PAGES", x + u(12), y, u(14), XBOLD, kAqua, 1, 0, false, 100);
+    auto right = [&](const std::string& s, float at, uint32_t c) { plain(s, at - plainMeasure(s, px), y, px, c, 1); };
+    y += u(4);
+    right("of a core", cCpu, kMist2);
+    right("memory", cMem, kMist2);
+    y += rowH;
+    const nui::PagesUse& use = nui::use();
+    if (!use.most) {
+        plain(nui::pagesOpen() ? "measuring..." : "no pages open", x + u(12), y, px, kMist, 1);
+        y += rowH;
+        return;
+    }
+    std::vector<nui::PageUse> rows = use.pages;
+    std::sort(rows.begin(), rows.end(), [](const nui::PageUse& a, const nui::PageUse& b) { return a.cpu != b.cpu ? a.cpu > b.cpu : a.kb > b.kb; });
+    float cpu = 0;
+    uint64_t kb = 0;
+    size_t shown = 0;
+    for (const nui::PageUse& r : rows) {
+        cpu += r.cpu;
+        kb += r.kb;
+        if (shown++ >= 14) continue;
+        const std::string full = concore::pageName(r.name);
+        plain(full.size() > 32 ? full.substr(0, 31) + "~" : full, x + u(12), y, px, kSand, 1);
+        right(concore::cpuText(r.cpu), cCpu, r.cpu >= 25 ? kDanger : (r.cpu >= 10 ? kWarn : kSand));
+        right(concore::memText(r.kb), cMem, kMist);
+        y += rowH;
+    }
+    char b[96];
+    snprintf(b, sizeof b, "%.0f pictures/s, %d at most now", use.pictures, use.most);
+    plain(b, x + u(12), y, px, kMist2, 1);
+    right(concore::cpuText(cpu), cCpu, kMist);
+    right(concore::memText(static_cast<uint32_t>(std::min<uint64_t>(kb, UINT32_MAX))), cMem, kMist);
+    y += rowH;
+}
+
 void drawResmon(uint64_t now) {
     if (!g_resmon) return;
     using namespace kit;
@@ -252,6 +292,8 @@ void drawResmon(uint64_t now) {
     text("RESMON", x + u(12), y, u(18), BLACK_IT, kSand, 1, 0, false, 40);
     y += u(30);
     resmonTable(x, y, w, "THIS GAME", "ms/frame", g_mine, scripts::running() ? "measuring..." : "no resources running");
+    y += u(8);
+    pagesTable(x, y, w);
     y += u(8);
     std::string srvEmpty;
     if (g_myId < 0) srvEmpty = "not in a server";

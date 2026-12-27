@@ -48,6 +48,8 @@ enum : uint8_t {
     FROM_GAME_VIEW = 18,  // first local game view request, shared section named after the helper PID
     TO_ZINDEX = 19,
     TO_RAW_ROUTE = 20,
+    TO_RESMON = 22,    // `1`/`0`: say once a second what the pages take
+    FROM_RESMON = 23,  // pictures a second, the most there may be, then name, percent of one core and KiB for each
     TO_GOODBYE = 21,  // for the server once this process is gone; a helper older than it ignores it
     // CreateDui (cli/src/dui.rs); a helper older than it ignores them
     TO_DUI_OPEN = 50,
@@ -108,6 +110,7 @@ uint64_t g_saidSince = 0;
 int g_saidCount[2] = {};
 bool (*g_devtoolsOff)() = nullptr;
 std::vector<PageError> g_errors;
+PagesUse g_use;
 const char* const kDevtoolsVars[] = {"VIMP_NUI_DEVTOOLS", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"};
 
 void log(const std::string& s) {
@@ -521,7 +524,21 @@ bool keyboardTaken() {
 
 bool cursorTaken() { return nuisurf::launcherShown() || (!g_failed && !g_focusRes.empty() && g_cursor && !keepInputOf(g_focusRes)); }
 
-void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files) {
+void watchUse(bool on) {
+    static DWORD told = 0;  // the helper that was asked
+    const DWORD now = g_proc && !g_failed ? g_procId : 0;
+    if (!on) g_use = {};
+    if (on ? now == told : !told) return;
+    const std::string say = on ? "1" : "0";
+    if (now) frame(TO_RESMON, {&say});
+    told = on ? now : 0;
+}
+
+const PagesUse& use() { return g_use; }
+
+bool pagesOpen() { return !g_pages.empty() || !g_personal.empty(); }
+
+void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files, int fps) {
     start();
     if (g_failed) return;
     for (auto& [p, bytes] : files) {
@@ -529,7 +546,8 @@ void page(const std::string& res, const std::string& path, const std::map<std::s
         if (p.size() > 4 && p.compare(p.size() - 4, 4, ".lua") == 0) continue;  // scripts stay here
         frame(TO_FILE, {&res, &p, &bytes});
     }
-    frame(TO_PAGE, {&res, &path});
+    const std::string limit = std::to_string(fps);  // an older helper reads the first two
+    frame(TO_PAGE, {&res, &path, &limit});
     g_pages.insert(res);
     shownChanged();
     log("page of " + res + ": " + path);
@@ -793,6 +811,15 @@ void poll(const std::function<void(const std::string&, const std::string&, const
             if (takeField(p, n, res) && takeField(p, n, mic) && takeField(p, n, cam) && g_pages.count(res)) {
                 g_media.live(res, mic == "1", cam == "1");
                 log("[" + sanitizeLog(res) + "] microphone " + (mic == "1" ? "in use" : "off") + ", webcam " + (cam == "1" ? "in use" : "off"));
+            }
+        } else if (kind == FROM_RESMON) {
+            std::string drawn, most, name, cpu, kb;
+            if (takeField(p, n, drawn) && takeField(p, n, most)) {
+                g_use = {};
+                g_use.pictures = strtof(drawn.c_str(), nullptr);
+                g_use.most = atoi(most.c_str());
+                while (g_use.pages.size() < 256 && takeField(p, n, name) && takeField(p, n, cpu) && takeField(p, n, kb))
+                    g_use.pages.push_back({sanitizeLog(name), strtof(cpu.c_str(), nullptr), static_cast<uint32_t>(strtoul(kb.c_str(), nullptr, 10))});
             }
         } else if (kind == FROM_HELLO) {
             log("the page window is ready");

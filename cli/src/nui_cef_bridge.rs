@@ -11,7 +11,7 @@ use std::slice;
 use std::sync::Arc;
 
 // V2: shared textures and media (OptionsV1 grew at the end), the request's headers. V3: the kinds of page, load and eval.
-const ABI_VERSION: u32 = 3;
+const ABI_VERSION: u32 = 4;
 const MAX_JSON: usize = 8 * 1024 * 1024;
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 const MAX_FRAME: usize = 256 * 1024 * 1024;
@@ -51,6 +51,7 @@ struct OptionsV1 {
     first_url: *const c_char,
     script: *const c_char,
     navigate: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
+    stats: unsafe extern "C" fn(*mut c_void, *const c_char, usize),
 }
 
 /// Mirrors VimpCefInputV1. Use CEF's modifier flags, not the game's input bitset.
@@ -90,6 +91,8 @@ pub(crate) struct ApiV1 {
     game: Option<Number>,
     load: Option<Text>,
     eval: Option<PostJson>,
+    frame_rate: Option<Flag>,
+    stats: Option<Flag>,
 }
 
 /// Checked, non-null API copied from the bootstrap's function table.
@@ -107,6 +110,8 @@ pub(crate) struct Api {
     game: Number,
     load: Text,
     eval: PostJson,
+    frame_rate: Flag,
+    stats: Flag,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -136,6 +141,8 @@ impl Api {
             game: v1.game.ok_or("CEF API missing game")?,
             load: v1.load.ok_or("CEF API missing load")?,
             eval: v1.eval.ok_or("CEF API missing eval")?,
+            frame_rate: v1.frame_rate.ok_or("CEF API missing frame_rate")?,
+            stats: v1.stats.ok_or("CEF API missing stats")?,
             _thread: PhantomData,
         })
     }
@@ -276,6 +283,8 @@ pub(crate) struct Callbacks {
     pub message: Message,
     pub state: State,
     pub log: Log,
+    /// What Chromium's processes take (VimpCefHostOptionsV1's `stats`), while `Host::stats` is on.
+    pub stats: Message,
 }
 
 pub(crate) struct Host {
@@ -329,6 +338,7 @@ impl Host {
             first_url: pointer(&first_url),
             script: pointer(&script),
             navigate: on_navigate,
+            stats: on_stats,
         };
         // ABI: create copies options and their texts; null means no retained callback references.
         let raw = NonNull::new(unsafe { (api.create)(&raw_opts) }).ok_or("CEF browser creation failed")?;
@@ -378,6 +388,16 @@ impl Host {
         script.len() <= MAX_JSON && self.raw.is_some_and(|p| unsafe {
             (self.api.eval)(p.as_ptr(), script.as_ptr().cast(), script.len()) > 0
         })
+    }
+
+    /// How many pictures a second Chromium draws at most.
+    pub(crate) fn frame_rate(&self, fps: i32) -> bool {
+        self.raw.is_some_and(|p| unsafe { (self.api.frame_rate)(p.as_ptr(), fps) > 0 })
+    }
+
+    /// Whether `Callbacks::stats` is told, once a second, what Chromium's processes take.
+    pub(crate) fn stats(&self, on: bool) -> bool {
+        self.raw.is_some_and(|p| unsafe { (self.api.stats)(p.as_ptr(), i32::from(on)) > 0 })
     }
 
     /// Retains the context on error: active CEF callbacks may still be using it.
@@ -547,6 +567,14 @@ unsafe extern "C" fn on_message(user: *mut c_void, json: *const c_char, length: 
     }));
 }
 
+unsafe extern "C" fn on_stats(user: *mut c_void, data: *const c_char, length: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let Some(ctx) = (unsafe { user.cast::<Callbacks>().as_ref() }) else { return };
+        let Some(bytes) = (unsafe { borrowed_bytes(data.cast(), length, MAX_JSON) }) else { return };
+        (ctx.stats)(&String::from_utf8_lossy(bytes));
+    }));
+}
+
 unsafe extern "C" fn on_state(user: *mut c_void, code: c_int) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Some(ctx) = unsafe { user.cast::<Callbacks>().as_ref() } {
@@ -627,6 +655,7 @@ mod tests {
             message: Box::new(|_| {}),
             state: Box::new(|_| {}),
             log: Box::new(|_, _| {}),
+            stats: Box::new(|_| {}),
         };
         for range in [c"bytes=1-2".as_ptr(), std::ptr::null()] {
             unsafe {

@@ -167,6 +167,8 @@ struct Watch {
 
 /// The name of the file that says a resource's `ui_page` to the client (client/nui.cpp).
 pub const UI_PAGE_FILE: &str = "__vimp_ui_page";
+/// The same for `ui_page_fps`, the most pictures a second its page asks for.
+pub const UI_FPS_FILE: &str = "__vimp_ui_fps";
 /// The name of the file that says a resource is the server's loading screen (FiveM's `loadscreen`): its page's path,
 /// and a second line `manual` with `loadscreen_manual_shutdown 'yes'` (client/loadscreen.h).
 pub const LOADSCREEN_FILE: &str = "__vimp_loadscreen";
@@ -218,6 +220,9 @@ fn client_resource_with_files(r: &Resource, mut files: Vec<crate::ClientFile>, s
     // UI_PAGE_FILE, holding the page's path. An older client keeps it as a file no script asks for.
     if let Some(page) = r.manifest.first("ui_page") {
         files.push((r.name.clone(), UI_PAGE_FILE.to_string(), page.into_bytes().into()));
+        if let Some(fps) = r.manifest.first("ui_page_fps").and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| *n > 0) {
+            files.push((r.name.clone(), UI_FPS_FILE.to_string(), fps.min(120).to_string().into_bytes().into()));
+        }
     }
     // Its `loadscreen` page: the client shows it from the start of the join (the launcher brings its files ahead,
     // `/vimp/loadscreen.json`) until the game is in, or the resource's script closes it. An older client keeps the
@@ -516,7 +521,7 @@ impl Manager {
             }
             let bytes: usize = client.files.iter().map(|f| f.2.len()).sum();
             log.push(format!("started {} ({} server script(s), {} client file(s), {:.1} KB)",
-                r.name, server.len(), client.files.iter().filter(|(_, f, _)| f != UI_PAGE_FILE && f != MAPS_FILE).count(),
+                r.name, server.len(), client.files.iter().filter(|(_, f, _)| f != UI_PAGE_FILE && f != UI_FPS_FILE && f != MAPS_FILE).count(),
                 bytes as f64 / 1024.0));
             core.start_client_resource(client);
             self.started.push(r);
@@ -610,13 +615,14 @@ mod tests {
     #[test]
     fn ui_page_goes_to_the_client_as_a_file() {
         let d = tmp("uipage");
-        write(&d, "menu/fxmanifest.lua", "fx_version 'cerulean'\nclient_script 'cl.lua'\nui_page 'html/index.html'\nfiles { 'html/index.html' }\n");
+        write(&d, "menu/fxmanifest.lua", "fx_version 'cerulean'\nclient_script 'cl.lua'\nui_page 'html/index.html'\nui_page_fps '30'\nfiles { 'html/index.html' }\n");
         write(&d, "menu/cl.lua", "print('hi')");
         write(&d, "menu/html/index.html", "<p>menu</p>");
         let r = crate::resources::Resource::load("menu", &d.join("menu")).unwrap();
         let mut log = Vec::new();
         let cr = client_resource(&r, &[], &mut log);
         assert!(log.is_empty(), "{log:?}");
+        assert_eq!(cr.files.iter().find(|(_, p, _)| p == UI_FPS_FILE).expect("its ui_page_fps").2.as_slice(), b"30");
         let page = cr.files.iter().find(|(_, p, _)| p == UI_PAGE_FILE).expect("the ui_page file");
         assert_eq!(page.2.as_slice(), b"html/index.html");
         assert!(cr.files.iter().any(|(_, p, _)| p == "html/index.html"));

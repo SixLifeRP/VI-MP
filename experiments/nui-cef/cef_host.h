@@ -11,7 +11,7 @@ extern "C" {
 
 // V2 added the shared-texture and media fields at the end of VimpCefHostOptionsV1, and the request's headers.
 // V3 added the kinds of page (their fields at the end of the options) and `load` and `eval`.
-enum { VIMP_CEF_ABI_V1 = 3 };
+enum { VIMP_CEF_ABI_V1 = 4 };
 typedef struct VimpCefHost VimpCefHost;
 
 // Rust callbacks run on CEF threads and must be nonblocking, thread-safe and must not unwind.
@@ -57,6 +57,9 @@ typedef struct VimpCefHostOptionsV1 {
     const char* script;          // copied; null: none. Runs in the root page before its own scripts
     // V3. DUI: whether the top page may go to this address. On CEF's UI thread: answer at once. Null: nowhere else.
     int (*navigate)(void*, const char* url);
+    // V4. What Chromium's processes take, once a second while `stats` is on: a line per task,
+    // "<kind>\t<percent of one core>\t<KiB>\t<title>\n". Tasks of one process carry the same numbers.
+    void (*stats)(void*, const char* text, size_t size);
 } VimpCefHostOptionsV1;
 
 enum VimpCefKind {
@@ -97,6 +100,8 @@ typedef struct VimpCefApiV1 {
     int (*game)(VimpCefHost*, uint32_t pid);  // whose window the pages are drawn in: DevTools picks elements there
     int (*load)(VimpCefHost*, const char* url);                 // V3: the top page goes there
     int (*eval)(VimpCefHost*, const char* script, size_t size); // V3: runs in the top page, whichever it is
+    int (*frame_rate)(VimpCefHost*, int);                       // V4: pictures a second at most, 1..240
+    int (*stats)(VimpCefHost*, int);                            // V4: whether callbacks' `stats` is called
 } VimpCefApiV1;
 
 #ifdef __cplusplus

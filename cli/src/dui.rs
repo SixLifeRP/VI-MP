@@ -416,6 +416,7 @@ impl Duis {
                 _ => {}
             }),
             log: Box::new(|_, _| {}),
+            stats: Box::new(|_| {}),
         })?;
         host.focus(true); // it draws as the page in use, and takes no key: none is sent
         Ok(Dui { browser: Browser::Cef(host), window: None, serial, res, page, root_ready: false, web_ready: false,
@@ -432,6 +433,9 @@ impl Duis {
             // Only our root page has the bridge.
             Heard::Message(json) => match said(&self.calls, &self.writer, id, &json) {
                 Some(IpcMsg::RootReady) => self.ready(id, true),
+                Some(IpcMsg::Fps(fps)) => {
+                    if let Some(Browser::Cef(host)) = self.open.get(&id).map(|d| &d.browser) { host.frame_rate(fps); }
+                }
                 Some(_) => handle_ipc(&self.writer, &self.proxy, None, &json),
                 None => {}
             },

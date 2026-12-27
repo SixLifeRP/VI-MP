@@ -167,7 +167,10 @@ They are read twice a second on a thread of their own, only while an overlay is 
 
 - **This game:** each client resource, the milliseconds its Lua takes per frame (average over the last second), its
   longest call in that second, and the memory of its Lua state.
-- **Server:** the same per server resource, in milliseconds per second. The server only answers players its access
+- **Pages:** what Chromium takes for each resource's page: the percent of one processor core and the memory of its own
+  process. `(graphics)` is the process that draws for all of them, `(browser)` the rest of Chromium. The last line says
+  how many pictures were drawn in the last second and how many there may be now ([NUI.md](NUI.md#how-often-pages-are-drawn)).
+- **Server:** the same as for this game per server resource, in milliseconds per second. The server only answers players its access
   lists allow `command.resmon` (`add_ace group.admin command allow` covers it); for others the panel says it is for
   admins. An older server does not answer.
 

@@ -109,6 +109,10 @@ const FROM_REQUEST_SURFACE_OFF: u8 = 19;
 const FROM_GAME_VIEW: u8 = 18;
 const TO_ZINDEX: u8 = 19;
 const TO_RAW_ROUTE: u8 = 20;
+/// resmon (F8): `1`/`0`, whether to say once a second what the pages take. Answer: pictures a second, the most there may
+/// be, then name, percent of one core and KiB for each (`page_costs`).
+const TO_RESMON: u8 = 22;
+const FROM_RESMON: u8 = 23;
 /// What to tell the server once the game's process is gone (goodbye.rs). Empty fields: nothing.
 const TO_GOODBYE: u8 = 21;
 // CreateDui (cli/src/dui.rs), numbers apart from the pages'.
@@ -128,6 +132,9 @@ const TO_MEDIA_REVOKE: u8 = 43;
 /// In-game mode: how long the capture may run, with a page shown, before its first picture; past it the window
 /// mode takes over (vimp.dll has not heard FROM_SURFACE yet, so it is still in the window mode).
 const FIRST_PICTURE_WAIT: Duration = Duration::from_secs(10);
+/// Pictures a second: a page that says nothing, and the most there are. ROOT has the same two.
+const PAGE_FPS: i32 = 60;
+const TOP_FPS: i32 = 120;
 /// How many times in how long Chromium's page is started again before the game stays without pages.
 const CEF_RESTARTS: usize = 3;
 const CEF_RESTARTS_IN: Duration = Duration::from_secs(120);
@@ -572,6 +579,8 @@ enum Ev {
     CefSurface(u32, crate::nui_surface::Announce),
     CefFailed(u32),
     CefMessage(u32, String),
+    /// What Chromium's processes take.
+    CefStats(u32, String),
     /// A page's `fetch` to a raw NUI callback, from CEF's request thread.
     CefRawCall(CefRawCall),
     /// A resource's iframe in CEF asks for devices: its name, its origin, 1 microphone | 2 webcam.
@@ -1153,6 +1162,9 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
     let mut profile: Option<native_trace::TraceRecorder> = None;
     let mut seen_frames = 0;
     let mut game_refused_surface = false;
+    let mut page_fps = PAGE_FPS;
+    let mut resmon = false;
+    let mut resmon_seen: Option<(std::time::Instant, u64)> = None;
     let started = std::time::Instant::now();
     let mut raised_at = std::time::Instant::now();
     let mut last_devtools_snapshot: Option<std::time::Instant> = None;
@@ -1336,8 +1348,26 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                                 queue_full_logged = false;
                             }
                         }
+                        Some(IpcMsg::Fps(fps)) => {
+                            page_fps = fps;
+                            if let Browser::Cef(host) = &webview { host.frame_rate(fps); }
+                        }
                         _ => handle_ipc(&writer, &cef_events, Some(&call_ids), &msg),
                     }
+                }
+            }
+            Ev::CefStats(round, text) => {
+                if round == cef_round && resmon {
+                    let frames = paint_count.load(Ordering::Relaxed);
+                    let (since, seen) = resmon_seen.replace((std::time::Instant::now(), frames))
+                        .unwrap_or((std::time::Instant::now(), frames));
+                    let secs = since.elapsed().as_secs_f32();
+                    let drawn = if secs > 0.1 { (frames - seen) as f32 / secs } else { 0.0 };
+                    let mut fields = vec![format!("{drawn:.1}"), page_fps.to_string()];
+                    for (name, cpu, kb) in page_costs(&text, &pages) {
+                        fields.extend([name, format!("{cpu:.2}"), kb.to_string()]);
+                    }
+                    send(&writer, FROM_RESMON, &fields.iter().map(|f| f.as_bytes()).collect::<Vec<_>>());
                 }
             }
             Ev::CefRawCall(call) => {
@@ -1473,6 +1503,7 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                                 Ok(host) => {
                                     host.hidden(true);
                                     host.focus(focus.kb || focus.cursor);
+                                    host.stats(resmon);
                                     webview = Browser::Cef(host);
                                 }
                                 Err(error) => {
@@ -1677,10 +1708,12 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                         let origin = cfx_origin(&res);
                         let url = format!("{origin}/{path}");
                         emit(RootMsg::plain(format!(
-                            r#"{{"t":"page","res":{},"url":{},"origin":{}}}"#,
+                            r#"{{"t":"page","res":{},"url":{},"origin":{},"fps":{}}}"#,
                             js_str(&res),
                             js_str(&url),
-                            js_str(&origin)
+                            js_str(&origin),
+                            // The page's own limit (`ui_page_fps` in its manifest), 0: none.
+                            s(2).parse::<i32>().map_or(0, |n| n.clamp(0, TOP_FPS))
                         )));
                     }
                     TO_DROP => {
@@ -1791,6 +1824,11 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                             }
                         }
                     }
+                    TO_RESMON => {
+                        resmon = s(0) == "1";
+                        resmon_seen = None;
+                        if let Browser::Cef(host) = &webview { host.stats(resmon); }
+                    }
                     TO_DEVTOOLS => {
                         // One snapshot per explicit request, bounded even if the command is repeated.
                         let snapshot = last_devtools_snapshot.map_or(true, |t| t.elapsed() >= Duration::from_secs(2));
@@ -1855,6 +1893,32 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
     });
     finish_profile(&writer, profile.take());
     if code == 0 { Ok(()) } else { Err(format!("NUI event loop returned {code}")) }
+}
+
+/// What each page takes, from the lines of `VimpCefHostOptionsV1::stats`: (resource, percent of one core, KiB), then
+/// `(your pages)`, `(graphics)` (Chromium's GPU process, which draws for all) and `(browser)` for the rest. Chromium
+/// gives each resource a process of its own, and a page's workers are tasks of that same process: counted once.
+fn page_costs(text: &str, pages: &HashSet<String>) -> Vec<(String, f32, u64)> {
+    let mut rows: Vec<(String, f32, u64)> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let (Some(kind), Some(cpu), Some(kb), Some(title)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        let (Ok(cpu), Ok(kb)) = (cpu.parse::<f32>(), kb.parse::<u64>()) else { continue };
+        let host = title.split_once("https://cfx-nui-")
+            .map(|(_, rest)| rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap_or(""));
+        let (name, own) = match (kind, host) {
+            (_, Some(host)) => (pages.iter().find(|p| p.eq_ignore_ascii_case(host)).cloned().unwrap_or_else(|| host.to_string()), true),
+            ("gpu", _) => ("(graphics)".to_string(), false),
+            _ if title.contains("personal.localhost") => ("(your pages)".to_string(), true),
+            _ => ("(browser)".to_string(), false),
+        };
+        match rows.iter_mut().find(|r| r.0 == name) {
+            Some(r) if own => (r.1, r.2) = (r.1.max(cpu), r.2.max(kb)),
+            Some(r) => (r.1, r.2) = (r.1 + cpu, r.2 + kb),
+            None => rows.push((name, cpu, kb)),
+        }
+    }
+    rows
 }
 
 fn raw_route_json(res: &str, name: &str, enabled: bool) -> String {
@@ -2020,7 +2084,7 @@ fn start_cef(
     frame_event: Arc<crate::nui_surface::Event>, paint_count: Arc<AtomicU64>, pid: u32,
 ) -> Result<cef::Host, &'static str> {
     let (section, state_proxy, messages) = (proxy.clone(), proxy.clone(), proxy.clone());
-    let (raw_proxy, media_proxy, no_picture) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let (raw_proxy, media_proxy, no_picture, stats_proxy) = (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
     let log = writer.clone();
     let pictures = cef_pictures(true, format!("Local\\vimp-nui-cef-surface-{pid}-{round}"), frame_event, PictureSays {
         section: Box::new(move |a| { let _ = section.send_event(Ev::CefSurface(round, a)); }),
@@ -2031,8 +2095,8 @@ fn start_cef(
     cef::Host::create(api, cef::Options {
         kind: cef::Kind::Pages,
         parent_hwnd: window.hwnd() as isize, width_dip: 1280, height_dip: 720,
-        // 120: a picture is ready closer to the game's next frame (a page that moves reaches the game a frame sooner).
-        scale: 1.0, frame_rate: 120,
+        // Until the root page says what the pages want (`pace` in ROOT).
+        scale: 1.0, frame_rate: PAGE_FPS,
         // The only call site for devtools is the existing F8/ACL game command. No TCP listener.
         allow_devtools: true,
         shared_texture: pictures.accelerated.is_some(),
@@ -2050,6 +2114,7 @@ fn start_cef(
         })),
         message: Box::new(move |message| { let _ = messages.send_event(Ev::CefMessage(round, message.to_owned())); }),
         navigate: None,
+        stats: Box::new(move |text| { let _ = stats_proxy.send_event(Ev::CefStats(round, text.to_owned())); }),
         state: Box::new(move |state| {
             if state < 0 { let _ = state_proxy.send_event(Ev::CefFailed(round)); }
         }),
@@ -2479,6 +2544,7 @@ fn handle_ipc(
         Some(IpcMsg::OpenUrl { url }) => {
             open_external(&url);
         }
+        Some(IpcMsg::Fps(_)) => {} // WebView2 has its own pace
         Some(IpcMsg::Media { res, mic, cam }) => {
             let _ = proxy.send_event(Ev::Media(res, mic, cam));
         }
@@ -2506,6 +2572,8 @@ enum IpcMsg {
     Call { id: String, res: String, name: String, body: String, metadata: Option<String> },
     OpenUrl { url: String },
     Media { res: String, mic: bool, cam: bool },
+    /// The pictures a second the pages want now.
+    Fps(i32),
     Log { res: String, msg: String, stack: Option<String> },
 }
 
@@ -2531,6 +2599,7 @@ fn parse_ipc(raw: &str) -> Option<IpcMsg> {
             mic: json_string_or_u64_field(raw, "mic")? == "1",
             cam: json_string_or_u64_field(raw, "cam")? == "1",
         }),
+        "fps" => Some(IpcMsg::Fps(json_string_or_u64_field(raw, "fps")?.parse().ok().filter(|n| (1..=TOP_FPS).contains(n))?)),
         "open_url" => Some(IpcMsg::OpenUrl { url: json_string_field(raw, "url")? }),
         "log" => Some(IpcMsg::Log {
             res: json_string_field(raw, "res")?,
@@ -3341,25 +3410,38 @@ const layerFrames=()=>{const list=Object.values(frames),explicit=list.some(fr=>f
 const applyFrameFocus=fr=>{const on=fr.res===focusState.res&&(focusState.kb||focusState.cursor);
  fr.el.classList.toggle('focus',on&&focusState.cursor);
  if(on&&focusState.kb&&fr.ready){fr.el.focus();try{fr.el.contentWindow.focus()}catch(e){}}};
-const markReady=fr=>{if(fr.ready)return;fr.ready=true;for(const m of fr.q)deliver(fr,m);fr.q.length=0;applyFrameFocus(fr)};
-window.__vimpPage=(res,url,origin)=>{__vimpDrop(res);const el=document.createElement('iframe');
+const markReady=fr=>{if(fr.ready)return;fr.ready=true;for(const m of fr.q)deliver(fr,m);fr.q.length=0;applyFrameFocus(fr);pace()};
+// How often the pages are drawn. All of them are one picture, so it goes at the pace of the quickest page that moves now:
+// a page's own limit (`ui_page_fps`), else 60, or 120 while the player uses it with the mouse. With nothing seen to
+// move, at most 60: that much for what no page can tell of (a GIF). A still page draws nothing at any pace.
+const PAGE_FPS=60,TOP_FPS=120,CALM=500;let rate=0,calm=0;
+const inHand=fr=>fr.res===focusState.res&&focusState.cursor;
+const pageFps=fr=>fr.fps||(inHand(fr)?TOP_FPS:PAGE_FPS);
+const moves=fr=>fr.moving||inHand(fr)||Date.now()-fr.told<CALM;
+const pace=()=>{clearTimeout(calm);calm=0;const list=Object.values(frames),now=list.filter(moves);
+ const most=(now.length?now:list).reduce((n,fr)=>Math.max(n,pageFps(fr)),0)||PAGE_FPS,want=now.length?most:Math.min(most,PAGE_FPS);
+ for(const fr of list){const own=pageFps(fr);if(fr.ready&&fr.paced!==own){fr.paced=own;deliver(fr,{__vimpFps:own})}}
+ if(want!==rate){rate=want;window.ipc.postMessage(JSON.stringify({t:'fps',fps:want}))}
+ if(now.some(fr=>!fr.moving&&!inHand(fr)))calm=setTimeout(pace,CALM)};
+window.__vimpPage=(res,url,origin,fps)=>{__vimpDrop(res);const el=document.createElement('iframe');
  el.setAttribute('allowtransparency','true');el.setAttribute('allow','clipboard-read; clipboard-write; autoplay; microphone; camera; local-network-access; local-network; loopback-network');
  el.name='vimp-res:'+res;
- const fr={res,el,url,origin:origin||new URL(url,location.href).origin,ready:false,q:[],pending:new Map(),z:0,order:++order,explicit:false};
+ const fr={res,el,url,origin:origin||new URL(url,location.href).origin,ready:false,q:[],pending:new Map(),z:0,order:++order,explicit:false,fps:fps||0,moving:false,told:0,paced:0};
  frames[res]=fr;layerFrames();
  el.onload=()=>markReady(fr);
- el.src=url;document.body.appendChild(el)};
+ el.src=url;document.body.appendChild(el);pace()};
 window.__vimpDrop=res=>{const fr=frames[res];if(fr){
  for(const id of fr.pending.values())forgetCall(id);
  fr.el.remove();delete frames[res]}
- if(focusState.res===res)focusState={res:'',kb:false,cursor:false};layerFrames()};
+ if(focusState.res===res)focusState={res:'',kb:false,cursor:false};layerFrames();pace()};
 window.__vimpReload=res=>{const fr=frames[res];if(!fr)return;const focus=focusState;
- __vimpPage(res,fr.url,fr.origin);const now=frames[res];now.z=fr.z;now.order=fr.order;now.explicit=fr.explicit;
+ __vimpPage(res,fr.url,fr.origin,fr.fps);const now=frames[res];now.z=fr.z;now.order=fr.order;now.explicit=fr.explicit;
  __vimpFocus(focus.res,focus.kb,focus.cursor)};
 window.__vimpMsg=(res,data)=>{const fr=frames[res];if(!fr)return;
+ const calmed=!moves(fr);fr.told=Date.now();if(calmed)pace();
  if(fr.ready)deliver(fr,data);else{if(fr.q.length>=256)fr.q.shift();fr.q.push(data)}};
 window.__vimpFocus=(res,kb,cursor)=>{focusState={res:kb||cursor?res:'',kb:!!kb,cursor:!!cursor};
- for(const k in frames){if(frames[k])applyFrameFocus(frames[k])}layerFrames()};
+ for(const k in frames){if(frames[k])applyFrameFocus(frames[k])}layerFrames();pace()};
 // DevTools' element picker over the game (CEF, inspect_pointer.h): the page under the mouse takes it although it has no
 // focus. Pages lie over each other, all as big as the window, so each says how small its smallest visible element at
 // that point is, and the smallest wins. x and y: 0 to 1; negative when it ends.
@@ -3379,6 +3461,7 @@ window.addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')
  let owner=null;for(const k in frames){const f=frames[k];if(f&&f.el.contentWindow===e.source&&e.origin===f.origin){owner=f;break}}
  if(!owner)return;
  if(d.__vimpFrameReady===1){markReady(owner);
+ }else if(typeof d.__vimpMoves==='boolean'){owner.moving=d.__vimpMoves;pace();
  }else if(typeof d.__vimpArea==='number'){
   if(d.n===pickRound&&(!pickBest||d.__vimpArea<pickBest.area||(d.__vimpArea===pickBest.area&&owner.z>pickBest.fr.z)))
    pickBest={fr:owner,area:d.__vimpArea};
@@ -3429,7 +3512,7 @@ window.__vimpPMsg=(name,data)=>{const fr=mine[name];if(!fr)return;fr.el.classLis
 if(window.chrome&&window.chrome.webview){window.chrome.webview.addEventListener('message',e=>{
  const m=e.data;if(!m||typeof m!=='object')return;
  switch(m.t){
-  case'page':__vimpPage(m.res,m.url,m.origin);break;
+  case'page':__vimpPage(m.res,m.url,m.origin,m.fps);break;
   case'drop':__vimpDrop(m.res);break;
   case'msg':__vimpMsg(m.res,m.data);break;
   case'focus':__vimpFocus(m.res,m.kb,m.cursor);break;
@@ -3460,6 +3543,7 @@ window.addEventListener('message',function(e){
   var d=e.data,p=d.gen===generation&&pend.get(d.id);if(p)p.route(!!d.raw);e.stopImmediatePropagation();return}
  if(e.source===P&&e.origin===RO&&e.data&&e.data.__vimpReply===1){
   var d=e.data,p=d.gen===generation&&pend.get(d.id);if(p)p.reply(d);e.stopImmediatePropagation();return}
+ if(e.source===P&&e.origin===RO&&e.data&&e.data.__vimpFps){fps=e.data.__vimpFps;e.stopImmediatePropagation();return}
  if(e.source===P&&e.origin===RO&&e.data&&e.data.__vimpAt){e.stopImmediatePropagation();
   var a=areaAt(e.data.x*innerWidth,e.data.y*innerHeight);if(a)P.postMessage({__vimpArea:a,n:e.data.__vimpAt},RO)}},true);
 // The area of the smallest visible element at a point, 0 for none (DevTools' element picker, ROOT's __vimpInspect).
@@ -3468,6 +3552,28 @@ function areaAt(x,y){var best=0,all=document.body?document.body.getElementsByTag
   if(a>0&&x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom&&(!best||a<best)&&
    all[i].checkVisibility({opacityProperty:true,visibilityProperty:true}))best=a}
  return best}
+// Whether this page moves (ROOT's `pace`): its frames, its animations, its videos. Messages the root sees itself.
+var fps=60,moving=false,movedAt=0;
+function tellMoves(on){moving=on;try{P.postMessage({__vimpMoves:on},RO)}catch(e){}}
+function moved(){movedAt=Date.now();if(!moving){tellMoves(true);setTimeout(still,500)}}
+function still(){var on=Date.now()-movedAt<500;
+ try{on=on||document.getAnimations().some(function(a){return a.playState==='running'})||
+  Array.prototype.some.call(document.getElementsByTagName('video'),function(v){return !v.paused&&!v.ended})}catch(e){}
+ if(on)setTimeout(still,500);else tellMoves(false)}
+if(window.requestAnimationFrame){
+ ['animationstart','transitionrun','playing'].forEach(function(k){document.addEventListener(k,moved,true)});
+ if(Element.prototype.animate){var AN=Element.prototype.animate;Element.prototype.animate=function(){moved();return AN.apply(this,arguments)}}
+ // requestAnimationFrame at this page's own pace, when the picture goes faster for another one.
+ var NR=window.requestAnimationFrame,NC=window.cancelAnimationFrame,held=new Map(),running=null,frameId=0,armed=false,due=0;
+ var arm=function(){if(!armed){armed=true;NR.call(window,frame)}};
+ var frame=function(t){armed=false;var gap=1000/fps;
+  if(t+2<due){if(held.size)arm();return}
+  due=t-due>gap?t+gap:due+gap;running=held;held=new Map();
+  running.forEach(function(f){try{f.call(window,t)}catch(e){reportError(e)}});running=null};
+ window.requestAnimationFrame=function(f){if(typeof f!=='function')return NR.call(window,f);
+  moved();held.set(++frameId,f);arm();return frameId};
+ window.cancelAnimationFrame=function(id){held.delete(id);if(running)running.delete(id)};
+}
 function sigReady(){setTimeout(function(){try{P.postMessage({__vimpFrameReady:1},RO)}catch(e){}},0)}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sigReady,{once:true});else sigReady();
 function aborted(){return new DOMException('The operation was aborted.','AbortError')}

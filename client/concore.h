@@ -655,6 +655,20 @@ inline std::string msText(float ms) {
     return b;
 }
 
+// "3.1 %" of one core, "<0.1 %", "0 %" for none at all.
+inline std::string cpuText(float percent) {
+    char b[32];
+    if (percent <= 0) return "0 %";
+    if (percent < 0.1f) return "<0.1 %";
+    snprintf(b, sizeof b, "%.1f %%", percent);
+    return b;
+}
+
+// A page's name in resmon: VI:MP's own (vimp-ui-chat) are not resources.
+inline std::string pageName(const std::string& name) {
+    return name.rfind("vimp-ui-", 0) == 0 ? "VI:MP " + name.substr(8) : name;
+}
+
 // A KIND_RESMON from the server (proto/src/blob.rs `resmon`): u8 status, u16 count, then per resource: u16 length and
 // the name, f32 ms per second, f32 peak ms, u32 KiB (little endian). False if it is cut short or has bytes left over.
 inline bool readResmon(const uint8_t* b, size_t n, uint8_t& status, std::vector<Row>& rows) {

@@ -39,6 +39,7 @@
 #include "include/cef_resource_handler.h"
 #include "include/cef_resource_request_handler.h"
 #include "include/cef_task.h"
+#include "include/cef_task_manager.h"
 #include "include/cef_v8.h"
 #include "include/wrapper/cef_helpers.h"
 
@@ -252,6 +253,9 @@ struct Runtime {
     float scale;
     std::string load_when_ready;         // asked for before there was a browser
     bool close_when_ready = false, created = false, hidden = false, focused = false;
+    int frame_rate = opt.frame_rate;
+    bool stats_wanted = false, stats_running = false;
+    CefRefPtr<CefTaskManager> tasks;  // Chromium measures only while someone holds this
     std::set<int> open;
     vimp::nui::BgraStaging bgra;
 };
@@ -438,6 +442,7 @@ private:
 };
 
 void Input(const std::shared_ptr<Runtime>& r, const VimpCefInputV1& event);
+void Stats(const std::shared_ptr<Runtime>& r);
 
 // While DevTools is open: Windows' cursor over the game's window, given to the pages (inspect_pointer.h).
 void FollowPointer(const std::shared_ptr<Runtime>& r) {
@@ -599,6 +604,11 @@ public:
             if (runtime_->hidden) b->GetHost()->WasHidden(true);
             if (runtime_->focused) b->GetHost()->SetFocus(true);
             if (!runtime_->load_when_ready.empty()) b->GetMainFrame()->LoadURL(runtime_->load_when_ready);
+            b->GetHost()->SetWindowlessFrameRate(runtime_->frame_rate);  // it may have changed meanwhile
+            if (runtime_->stats_wanted && !runtime_->stats_running) {
+                runtime_->stats_running = true;
+                ui([r = runtime_] { Stats(r); });
+            }
             runtime_->state(1);
         } else if (runtime_->close_when_ready) {
             b->GetHost()->CloseBrowser(true);
@@ -785,12 +795,54 @@ private:
     IMPLEMENT_REFCOUNTING(Client);
 };
 
+const char* TaskKind(cef_task_type_t type) {
+    switch (type) {
+        case CEF_TASK_TYPE_BROWSER: return "browser";
+        case CEF_TASK_TYPE_GPU: return "gpu";
+        case CEF_TASK_TYPE_UTILITY: return "utility";
+        case CEF_TASK_TYPE_RENDERER: return "renderer";
+        case CEF_TASK_TYPE_DEDICATED_WORKER:
+        case CEF_TASK_TYPE_SHARED_WORKER:
+        case CEF_TASK_TYPE_SERVICE_WORKER: return "worker";
+        default: return "other";
+    }
+}
+
+void Stats(const std::shared_ptr<Runtime>& r) {
+    if (!r->stats_wanted || !r->browser || r->close_when_ready) {
+        r->tasks = nullptr;
+        r->stats_running = false;
+        return;
+    }
+    ui_later([r] { Stats(r); }, 1000);
+    if (!r->tasks) {
+        r->tasks = CefTaskManager::GetTaskManager();
+        return;  // the first numbers come a second later
+    }
+    CefTaskManager::TaskIdList ids;
+    r->tasks->GetTaskIdsList(ids);
+    std::string text;
+    for (const int64_t id : ids) {
+        CefTaskInfo info;
+        if (!r->tasks->GetTaskInfo(id, info)) continue;
+        std::string title = CefString(&info.title).ToString().substr(0, 300);
+        for (char& c : title)
+            if (static_cast<unsigned char>(c) < ' ') c = ' ';
+        char head[96];
+        std::snprintf(head, sizeof head, "%s\t%.2f\t%lld\t", TaskKind(info.type), info.cpu_usage,
+                      static_cast<long long>(std::max<int64_t>(info.memory, 0) / 1024));
+        text += head + title + "\n";
+    }
+    std::shared_lock<std::shared_mutex> lock(r->callback_mu);
+    if (r->active_locked() && r->opt.stats) r->opt.stats(r->opt.callbacks.user, text.data(), text.size());
+}
+
 void Start(const std::shared_ptr<Runtime>& r) {
     CefWindowInfo info;
     info.SetAsWindowless(static_cast<HWND>(r->opt.parent_hwnd));
     info.shared_texture_enabled = r->opt.shared_texture ? 1 : 0;
     CefBrowserSettings settings;
-    settings.windowless_frame_rate = std::clamp(r->opt.frame_rate, 1, 240);
+    settings.windowless_frame_rate = std::clamp(r->frame_rate, 1, 240);
     settings.background_color = 0;
     auto extra = CefDictionaryValue::Create();  // for the page processes (App::OnBrowserCreated)
     extra->SetInt("kind", r->opt.kind);
@@ -931,6 +983,21 @@ int eval(VimpCefHost* h, const char* script, size_t size) {
         if (const auto frame = r->browser->GetMainFrame()) frame->ExecuteJavaScript(script, "", 0);
     });
 }
+int frame_rate(VimpCefHost* h, int value) {
+    return h && value >= 1 && value <= 240 && ui([r = h->runtime, value] {
+        if (r->frame_rate == value) return;
+        r->frame_rate = value;
+        if (r->browser) r->browser->GetHost()->SetWindowlessFrameRate(value);
+    });
+}
+int stats(VimpCefHost* h, int on) {
+    return h && ui([r = h->runtime, on] {
+        r->stats_wanted = on != 0;
+        if (!r->stats_wanted || r->stats_running || !r->browser) return;
+        r->stats_running = true;
+        Stats(r);
+    });
+}
 int close(VimpCefHost* h) {
     if (!h || CefCurrentlyOn(TID_UI)) return 0;
     auto r = h->runtime;
@@ -939,6 +1006,7 @@ int close(VimpCefHost* h) {
     if (!r->finished) {
         ui([r] {
             r->close_when_ready = true;
+            r->tasks = nullptr;
             if (r->browser) {
                 auto host = r->browser->GetHost();
                 host->CloseDevTools();
@@ -956,7 +1024,8 @@ int close(VimpCefHost* h) {
 CefRefPtr<CefApp> VimpCefApp() { return new App(); }
 const VimpCefApiV1* VimpCefApi() {
     static const VimpCefApiV1 api{VIMP_CEF_ABI_V1, sizeof(VimpCefApiV1),
-                                 create, post_json, resize, hidden, focus, input, devtools, close, game, load, eval};
+                                 create, post_json, resize, hidden, focus, input, devtools, close, game, load, eval,
+                                 frame_rate, stats};
     return &api;
 }
 

@@ -106,12 +106,28 @@ zero and equal layers follow page creation order. Until then, the focused page d
 resumes when all pages with explicit layers have stopped. Stopping a resource clears its layer. Calls for a resource
 without a page have no effect. Guard the function for older clients: `if SetNuiZindex then SetNuiZindex(10) end`.
 
+### How often pages are drawn
+
+All the pages are one picture for the game, so there is one pace, that of the quickest page that moves at the moment:
+
+- 60 pictures a second for a page that says nothing, and 120 while the player uses it with the mouse.
+- `ui_page_fps '30'` in `fxmanifest.lua` (1 to 120) sets a page's own pace, used or not. 30 is plenty for a chat or a
+  list; ask for 120 only where it shows, as a speedometer's needle. An older server or client ignores it.
+- A page that does not change draws nothing, whatever its pace.
+
+A page moves when it gets a message, asks for animation frames, animates with CSS or `element.animate`, or plays a
+video. When only a page with 30 moves, everything is drawn 30 times a second. When a quicker one moves too, the picture
+goes at the quicker pace: the slower page still gets `requestAnimationFrame` at its own, but its CSS animations and videos
+go at the picture's, because Chromium draws them with the rest.
+
+`resmon` in the F8 console shows what each page takes ([CONSOLE.md](CONSOLE.md#resmon)).
+
 The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `u32 length` and bytes):
 
 | Kind | Way | Fields |
 |---|---|---|
 | 1 file | to the window | resource, path, bytes |
-| 2 page | to the window | resource, ui_page path |
+| 2 page | to the window | resource, ui_page path, `ui_page_fps` (0: none) |
 | 3 drop | to the window | resource |
 | 4 message | to the window | resource, JSON |
 | 5 focus | to the window | resource, keyboard `1`/`0`, cursor `1`/`0`, optional keepInput `1`/`0` |
@@ -128,6 +144,8 @@ The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `
 | 19 request surface off | to the game | the helper requests window fallback; distinct from the game view request (none) |
 | 19 z-index | to the window | resource, signed decimal layer |
 | 20 raw route | to the window | resource, callback type, enabled `1`/`0` |
+| 22 resmon | to the window | `1`/`0`: whether to say what the pages take |
+| 23 pages' use | to the game | once a second: pictures drawn, the most there may be, then name, percent of one core and KiB for each |
 | 40 media ask | to the game | request id, resource, `mic`, `cam` or `net` (the player's own network) |
 | 41 media answer | to the window | request id, allowed `1`/`0` |
 | 42 media in use | to the game | resource, microphone `1`/`0`, webcam `1`/`0` |

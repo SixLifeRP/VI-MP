@@ -47,7 +47,8 @@ The game retains its existing protocol; the mode transition and profile command 
 
 ## How the pictures reach the game
 
-CEF draws off-screen at up to 120 pictures a second (`OnAcceleratedPaint`). The helper (`cli/src/nui_surface.rs`,
+CEF draws off-screen (`OnAcceleratedPaint`) at the pace the pages need, up to 120 pictures a second
+([NUI.md](NUI.md#how-often-pages-are-drawn)). The helper (`cli/src/nui_surface.rs`,
 `GpuFrames`) copies the view, and a `<select>` list on top of it, into one of three textures named
 `<section>-tex0..2` and signals the shared fence `<section>-ready`. The game (`client/nui_frame.cpp`, `openShared`)
 opens them by name when the section offers them (`OFFER`) on the same graphics adapter (`LUID`), copies the newest

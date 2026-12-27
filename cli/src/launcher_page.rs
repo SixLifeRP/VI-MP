@@ -94,6 +94,7 @@ fn browser(api: cef::Api, script: String, tx: &Sender<Said>, frame_event: Arc<Ev
         message: Box::new(move |text| { let _ = message.send(Said::Message(text.to_string())); }),
         state: Box::new(move |code| { let _ = state.send(Said::State(code)); }),
         log: Box::new(|_, _| {}),
+        stats: Box::new(|_| {}),
     })
 }
 

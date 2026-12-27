@@ -288,6 +288,8 @@ int main() {
         sortRows(r);
         check(r[0].name == "c" && r[1].name == "a" && r[2].name == "b", "busiest first, then by name");
     }
+    check(cpuText(0) == "0 %" && cpuText(0.04f) == "<0.1 %" && cpuText(12.34f) == "12.3 %", "a page's processor");
+    check(pageName("vimp-ui-chat") == "VI:MP chat" && pageName("phone") == "phone", "a page's name");
     {
         // As server/proto's resmon_round_trip_and_layout builds it: chat 0.5 / 0.25 / 312, x 0 / 0 / 90.
         std::vector<uint8_t> b = {0, 2, 0, 4, 0, 'c', 'h', 'a', 't'};

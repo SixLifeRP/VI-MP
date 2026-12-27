@@ -51,7 +51,8 @@ bool keyboardTaken();
 // does not turn and its clicks do not land under the page (mouseblock.h).
 bool cursorTaken();
 // A resource with a page started: its files go over and the page opens (the helper starts the first time).
-void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files);
+// `fps`: the most pictures a second it asks for (`ui_page_fps`), 0 for no limit of its own (docs/NUI.md).
+void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files, int fps = 0);
 // It stopped: its page goes, and with it the focus it held.
 void drop(const std::string& res);
 void rawRoute(const std::string& res, const std::string& name, bool enabled);
@@ -129,6 +130,20 @@ void mediaInit(const std::string& file, const std::string& server);
 nui_media::Permissions& media();
 // While the player answers a page in the F2 menu, the page that holds the keyboard does not get it.
 void suspendKeyboard(bool on);
+// What the pages take, for resmon: Chromium says it once a second while `watchUse(true)` is called (each step is fine).
+struct PageUse {
+    std::string name;  // a resource; (graphics), (browser) and (your pages) for what is not one's
+    float cpu = 0;     // percent of one core
+    uint32_t kb = 0;
+};
+struct PagesUse {
+    float pictures = 0;  // drawn in the last second, all the pages in one
+    int most = 0;        // as many as there may be now; 0: no answer yet
+    std::vector<PageUse> pages;
+};
+void watchUse(bool on);
+const PagesUse& use();
+bool pagesOpen();
 // Opens DevTools for active resource pages (`nui_devtools` in F8). False if no page window is running.
 bool openDevTools();
 // Toggles a bounded native NUI timing trace. No effect when server diagnostics are disabled.
