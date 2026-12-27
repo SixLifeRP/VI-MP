@@ -7,7 +7,14 @@
 // in-game mode). The page's window is never the key window, so the keyboard is given to the page here
 // rather than by AppKit: the events a page listens for, and what a key does in a text field.
 (function () {
-  var R = __RES__, RL = R.toLowerCase(), H = window.webkit.messageHandlers.vimp, pend = {}, seq = 1;
+  var R = __RES__, RL = R.toLowerCase(), H = channel(), pend = {}, seq = 1;
+  // WebKit's message handler, or the function cef/helper.mm puts there for the Chromium build.
+  function channel() {
+    var post = window.__vimpPost;
+    if (!post) return window.webkit.messageHandlers.vimp;
+    delete window.__vimpPost;
+    return { postMessage: function (o) { post(JSON.stringify(o)); } };
+  }
   function tell(o) { try { H.postMessage(o); } catch (e) {} }
   window.GetParentResourceName = function () { return R; };
   window.invokeNative = function (t, a) { if (t === 'openUrl' && typeof a === 'string') tell({ t: 'open', url: a }); };

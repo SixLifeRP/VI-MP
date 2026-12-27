@@ -18,7 +18,9 @@
 // Build: launcher/macos/nui/build.sh
 import AppKit
 import Darwin
+#if !VIMP_NUI_CEF
 import WebKit
+#endif
 
 // MARK: - log
 
@@ -268,9 +270,15 @@ final class Layer: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { isHidden ? nil : super.hitTest(point) }
 }
 
+// What follows, up to the shared part of Page, is WebKit's. The Chromium build has its own Page (cef/Page.swift).
+#if !VIMP_NUI_CEF
 final class Relay: NSObject, WKScriptMessageHandler {
     weak var page: Page?
-    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) { page?.told(message) }
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Only the resource's own documents: a frame from elsewhere (an embedded video) has no say.
+        guard message.frameInfo.securityOrigin.protocol == "nui", let body = message.body as? [String: Any] else { return }
+        page?.told(body, mainFrame: message.frameInfo.isMainFrame)
+    }
 }
 
 /// One resource's page (or one of the player's own pages, `personal`).
@@ -325,45 +333,16 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    func message(_ json: String) {
-        if personal {
-            // The player's own pages only get the newest state.
-            layer.isHidden = json.contains("\"paused\":true")
-            if ready { run("window.postMessage(\(json),'*')") } else { waiting = [json] }
-        } else if ready {
-            run("__vimpNui.message(\(json))")
-        } else {
-            if waiting.count >= 256 { waiting.removeFirst() }
-            waiting.append(json)
-        }
+    var view: NSView? { web }
+    func close() { web.configuration.userContentController.removeAllScriptMessageHandlers() }
+    // WebKit follows the window by itself.
+    func shown(_ on: Bool) {}
+    func focus(_ on: Bool) {}
+    func inspect() {
+        if #available(macOS 13.3, *) { web.isInspectable = true }
     }
-
-    func nowReady() {
-        if ready { return }
-        ready = true
-        for json in waiting { message(json) }
-        waiting = []
-        host.pageReady(self)
-    }
-
-    // What page.js says.
-    func told(_ message: WKScriptMessage) {
-        // Only the resource's own documents: a frame from elsewhere (an embedded video) has no say.
-        guard message.frameInfo.securityOrigin.protocol == "nui", let body = message.body as? [String: Any], let t = body["t"] as? String else { return }
-        switch t {
-        case "ready":
-            if message.frameInfo.isMainFrame { nowReady() }
-        case "call":
-            guard let id = body["id"] as? NSNumber else { return }
-            let target = (body["res"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
-            host.call(from: self, localId: id.intValue, res: target, name: body["name"] as? String ?? "", body: body["body"] as? String ?? "{}")
-        case "open":
-            if let text = body["url"] as? String { host.openOutside(text) }
-        case "log":
-            guard let msg = body["msg"] as? String else { return }
-            host.pageLog(name, String(msg.prefix(512)), (body["stack"] as? String).map { String($0.prefix(2048)) })
-        default: break
-        }
+    func picture(_ done: @escaping (NSBitmapImageRep?) -> Void) {
+        web.takeSnapshot(with: nil) { image, _ in done(image?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { nowReady() }
@@ -402,60 +381,59 @@ final class Scheme: NSObject, WKURLSchemeHandler {
     init(host: Host) { self.host = host }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, let owner = url.host?.lowercased() else {
-            return task.didFailWithError(URLError(.badURL))
-        }
-        let personal = url.scheme?.lowercased() == "nuip"
-        var path = url.path
-        while path.hasPrefix("/") { path.removeFirst() }
-        let files = personal ? host.personalFiles[owner] : host.files[owner]
-        var found = files?[path]
-        if found == nil, let files = files {
-            let low = path.lowercased()
-            found = files.first { $0.key.lowercased() == low }?.value
-        }
-        var headers = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "Accept-Ranges": "bytes"]
-        guard var data = found else {
-            if !personal { say("page \(owner): no file \(path)") }
-            headers["Content-Type"] = "text/plain; charset=utf-8"
-            task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: headers)!)
-            task.didReceive(Data("not found".utf8))
-            return task.didFinish()
-        }
-        let type = mime(path)
-        headers["Content-Type"] = type
-        if type.hasPrefix("text/html") || type.hasPrefix("text/css") {
-            // Windows serves resources as https://cfx-nui-<resource>/; here that is nui://<resource>/.
-            if let text = String(data: data, encoding: .utf8), text.range(of: "cfx-nui-", options: .caseInsensitive) != nil {
-                data = Data(text.replacingOccurrences(of: "https?://cfx-nui-([A-Za-z0-9_-]+)/", with: "nui://$1/", options: [.regularExpression, .caseInsensitive]).utf8)
-            }
-            // The player's own pages run apart from everything, as in a sandboxed frame.
-            if personal { headers["Content-Security-Policy"] = "sandbox allow-scripts" }
-        }
-        var status = 200
-        if let range = task.request.value(forHTTPHeaderField: "Range"), range.hasPrefix("bytes="), !data.isEmpty {
-            let ends = range.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-            let total = data.count
-            var first = 0, last = total - 1
-            if ends.count == 2, ends[0].isEmpty, let n = Int(ends[1]) {
-                first = max(0, total - n)
-            } else if let a = ends.first.flatMap({ Int($0) }) {
-                first = a
-                if ends.count == 2, let b = Int(ends[1]) { last = min(b, total - 1) }
-            }
-            if first <= last && first < total {
-                data = data.subdata(in: first..<last + 1)
-                headers["Content-Range"] = "bytes \(first)-\(last)/\(total)"
-                status = 206
-            }
-        }
-        headers["Content-Length"] = String(data.count)
-        task.didReceive(HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
-        task.didReceive(data)
+        guard let url = task.request.url, url.host != nil else { return task.didFailWithError(URLError(.badURL)) }
+        let answer = host.answer(url, range: task.request.value(forHTTPHeaderField: "Range"))
+        task.didReceive(HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!)
+        task.didReceive(answer.data)
         task.didFinish()
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+#endif
+
+/// The part of a page that is the same with both engines.
+extension Page {
+    func message(_ json: String) {
+        if personal {
+            // The player's own pages only get the newest state.
+            layer.isHidden = json.contains("\"paused\":true")
+            shown(host.shownWhy.isEmpty)
+            if ready { run("window.postMessage(\(json),'*')") } else { waiting = [json] }
+        } else if ready {
+            run("__vimpNui.message(\(json))")
+        } else {
+            if waiting.count >= 256 { waiting.removeFirst() }
+            waiting.append(json)
+        }
+    }
+
+    func nowReady() {
+        if ready { return }
+        ready = true
+        for json in waiting { message(json) }
+        waiting = []
+        host.pageReady(self)
+    }
+
+    // What page.js says.
+    func told(_ body: [String: Any], mainFrame: Bool) {
+        guard let t = body["t"] as? String else { return }
+        switch t {
+        case "ready":
+            if mainFrame { nowReady() }
+        case "call":
+            guard let id = body["id"] as? NSNumber else { return }
+            let target = (body["res"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? name
+            host.call(from: self, localId: id.intValue, res: target, name: body["name"] as? String ?? "", body: body["body"] as? String ?? "{}")
+        case "open":
+            if let text = body["url"] as? String { host.openOutside(text) }
+        case "log":
+            guard let msg = body["msg"] as? String else { return }
+            host.pageLog(name, String(msg.prefix(512)), (body["stack"] as? String).map { String($0.prefix(2048)) })
+        default: break
+        }
+    }
 }
 
 // MARK: - the host
@@ -474,12 +452,14 @@ struct InputEvent {
 final class Host: NSObject {
     let token: String
     let pageScript: String
+    #if !VIMP_NUI_CEF
     let store = WKWebsiteDataStore.nonPersistent()
+    lazy var scheme = Scheme(host: self)
+    #endif
     let testing = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_TEST"] == "1"
     let debugDir = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_DEBUG_DIR"]
     /// Not tried in the game yet, so off unless asked for: see `refresh`.
     let keepUnderArrow = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_UNDER_ARROW"] == "1"
-    lazy var scheme = Scheme(host: self)
     var session: Session?
     var files: [String: [String: Data]] = [:], personalFiles: [String: [String: Data]] = [:]
     var pages: [String: Page] = [:], personal: [String: Page] = [:]
@@ -537,6 +517,57 @@ final class Host: NSObject {
         }
     }
 
+    // MARK: a page's files
+
+    /// nui://<resource>/<file>, or nuip://<name>/<file> for the player's own pages, from what the game sent.
+    func answer(_ url: URL, range: String?) -> (status: Int, headers: [String: String], data: Data) {
+        let owner = (url.host ?? "").lowercased()
+        let personal = url.scheme?.lowercased() == "nuip"
+        var path = url.path
+        while path.hasPrefix("/") { path.removeFirst() }
+        let own = personal ? personalFiles[owner] : files[owner]
+        var found = own?[path]
+        if found == nil, let own = own {
+            let low = path.lowercased()
+            found = own.first { $0.key.lowercased() == low }?.value
+        }
+        var headers = ["Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "Accept-Ranges": "bytes"]
+        guard var data = found else {
+            if !personal { say("page \(owner): no file \(path)") }
+            headers["Content-Type"] = "text/plain; charset=utf-8"
+            return (404, headers, Data("not found".utf8))
+        }
+        let type = mime(path)
+        headers["Content-Type"] = type
+        if type.hasPrefix("text/html") || type.hasPrefix("text/css") {
+            // Windows serves resources as https://cfx-nui-<resource>/; here that is nui://<resource>/.
+            if let text = String(data: data, encoding: .utf8), text.range(of: "cfx-nui-", options: .caseInsensitive) != nil {
+                data = Data(text.replacingOccurrences(of: "https?://cfx-nui-([A-Za-z0-9_-]+)/", with: "nui://$1/", options: [.regularExpression, .caseInsensitive]).utf8)
+            }
+            // The player's own pages run apart from everything, as in a sandboxed frame.
+            if personal { headers["Content-Security-Policy"] = "sandbox allow-scripts" }
+        }
+        var status = 200
+        if let range = range, range.hasPrefix("bytes="), !data.isEmpty {
+            let ends = range.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            let total = data.count
+            var first = 0, last = total - 1
+            if ends.count == 2, ends[0].isEmpty, let n = Int(ends[1]) {
+                first = max(0, total - n)
+            } else if let a = ends.first.flatMap({ Int($0) }) {
+                first = a
+                if ends.count == 2, let b = Int(ends[1]) { last = min(b, total - 1) }
+            }
+            if first <= last && first < total {
+                data = data.subdata(in: first..<last + 1)
+                headers["Content-Range"] = "bytes \(first)-\(last)/\(total)"
+                status = 206
+            }
+        }
+        headers["Content-Length"] = String(data.count)
+        return (status, headers, data)
+    }
+
     // MARK: a page window starts and ends
 
     func begin(_ s: Session) {
@@ -554,8 +585,10 @@ final class Host: NSObject {
         say("the page window is over: \(why)")
         session = nil
         releaseFront()
-        for page in pages.values { page.layer.removeFromSuperview() }
-        for page in personal.values { page.layer.removeFromSuperview() }
+        for page in Array(pages.values) + Array(personal.values) {
+            page.layer.removeFromSuperview()
+            page.close()
+        }
         pages = [:]
         personal = [:]
         files = [:]
@@ -590,7 +623,7 @@ final class Host: NSObject {
             let page = Page(host: self, name: name, personal: own, order: order)
             if own { personal[name] = page } else { pages[name] = page }
             page.layer.frame = stack.bounds
-            page.web.frame = page.layer.bounds
+            page.view?.frame = page.layer.bounds
             stack.addSubview(page.layer)
             restack()
             page.load(path)
@@ -612,12 +645,16 @@ final class Host: NSObject {
             let answer = text(1)
             waiting.page.run("__vimpNui.reply(\(waiting.localId),\(js(answer.isEmpty ? "{}" : answer)))")
         case Kind.devtools:
+            #if VIMP_NUI_CEF
+            focused?.inspect()
+            #else
             if #available(macOS 13.3, *) {
-                for page in pages.values { page.web.isInspectable = true }
+                for page in pages.values { page.inspect() }
                 say("the pages can now be inspected from Safari's Develop menu")
             } else {
                 say("the WebKit inspector requires macOS 13.3 or later")
             }
+            #endif
         case Kind.surfaceOff:
             if ingame {
                 ingame = false
@@ -635,7 +672,7 @@ final class Host: NSObject {
         }
         guard let page = page else { return }
         page.layer.removeFromSuperview()
-        page.web.configuration.userContentController.removeAllScriptMessageHandlers()
+        page.close()
         calls = calls.filter { $0.value.page !== page }
         if !own && focus.res == name { setFocus(res: "", kb: false, cursor: false, keep: false) }
     }
@@ -690,7 +727,9 @@ final class Host: NSObject {
 
     func applyFocus() {
         let page = focused
-        if let page = page, focus.kb { panel.makeFirstResponder(page.web) } else if !focus.kb { panel.makeFirstResponder(nil) }
+        for other in pages.values where other !== page { other.focus(false) }
+        page?.focus(true)
+        if let page = page, focus.kb { panel.makeFirstResponder(page.view) } else if !focus.kb { panel.makeFirstResponder(nil) }
         if ingame {
             releaseFront()
             panel.pretendKey = page != nil
@@ -827,6 +866,8 @@ final class Host: NSObject {
             if shownWhy != why { say("the pages are hidden: \(why)") }
         }
         shownWhy = why
+        for page in pages.values { page.shown(why.isEmpty) }
+        for page in personal.values { page.shown(why.isEmpty) }
         writeStatus()
     }
 
@@ -873,6 +914,7 @@ final class Host: NSObject {
         return f
     }
 
+    #if !VIMP_NUI_CEF
     func mouse(_ page: Page, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, _ mods: Int, clicks: Int) {
         eventNumber += 1
         guard let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: panel.frame.height - y), modifierFlags: modifiers(mods),
@@ -885,6 +927,7 @@ final class Host: NSObject {
         default: page.web.mouseMoved(with: e)
         }
     }
+    #endif
 
     func input(_ events: [InputEvent]) {
         guard ingame, let page = focused, page.ready, place.w > 0 else { return }
@@ -896,7 +939,11 @@ final class Host: NSObject {
             case 1, 2:
                 let vk = Int(e.a & 0xFF), scan = Int((e.a >> 8) & 0xFF)
                 let code = keyCode(scan: scan, extended: (e.a >> 16) & 1 != 0)
+                #if VIMP_NUI_CEF
+                page.key(down: e.kind == 1, vk: vk, char: e.x, mods: mods, again: (e.a >> 17) & 1 != 0, code: code)
+                #else
                 page.run("__vimpNui.key(\(e.kind == 1),\(vk),\(e.x),\(mods),\((e.a >> 17) & 1 != 0),\(js(code)))")
+                #endif
             case 3:
                 let unit = UInt16(e.a & 0xFFFF)
                 var text: String
@@ -913,10 +960,18 @@ final class Host: NSObject {
                     if (unit < 0x20 && unit != 0x0D) || unit == 0x7F { continue }
                     text = String(decoding: [unit], as: UTF16.self)
                 }
+                #if VIMP_NUI_CEF
+                page.text(text, mods: mods)
+                #else
                 page.run("__vimpNui.text(\(js(text)),\(mods))")
+                #endif
             case 4:
                 if i + 1 < events.count && events[i + 1].kind == 4 { continue }  // only the last of a run of moves
+                #if VIMP_NUI_CEF
+                page.moved(Int32(x), Int32(y), mods: mods, buttons: buttons)
+                #else
                 mouse(page, leftDown ? .leftMouseDragged : .mouseMoved, x, y, mods, clicks: leftDown ? clicks.count : 0)
+                #endif
             case 5, 6:
                 let down = e.kind == 5, button = Int(e.a)
                 guard button >= 0 && button <= 4 else { continue }
@@ -925,6 +980,9 @@ final class Host: NSObject {
                     let again = clicks.button == button && now - clicks.at <= NSEvent.doubleClickInterval && abs(e.x - clicks.x) <= 4 && abs(e.y - clicks.y) <= 4
                     clicks = (button, e.x, e.y, now, again ? clicks.count + 1 : 1)
                 }
+                #if VIMP_NUI_CEF
+                page.pressed(button, down: down, clicks: clicks.count, Int32(x), Int32(y), mods: mods, buttons: buttons)
+                #else
                 if button == 0 {
                     leftDown = down
                     mouse(page, down ? .leftMouseDown : .leftMouseUp, x, y, mods, clicks: clicks.count)
@@ -932,11 +990,16 @@ final class Host: NSObject {
                     let dom = [0, 2, 1, 3, 4][button]
                     page.run("__vimpNui.button(\(down),\(x),\(y),\(dom),\(buttons),\(mods))")
                 }
+                #endif
             case 7:
                 // 120 a notch; a browser scrolls 100 page pixels a notch. Away from the player scrolls up.
                 let notches = Double(Int32(bitPattern: e.a)) / 120
                 let dx = e.flags & 1 != 0 ? notches * 100 : 0, dy = e.flags & 1 != 0 ? 0 : -notches * 100
+                #if VIMP_NUI_CEF
+                page.wheeled(Int32(x), Int32(y), dx: dx, dy: dy, mods: mods)
+                #else
                 page.run("__vimpNui.wheel(\(x),\(y),\(dx),\(dy),\(mods))")
+                #endif
             default: break
             }
         }
@@ -968,10 +1031,14 @@ final class Host: NSObject {
     func snapshot() {
         guard let dir = debugDir else { return }
         for page in Array(pages.values) + Array(personal.values) {
-            page.web.takeSnapshot(with: nil) { image, _ in
-                guard let tiff = image?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else { return }
+            page.picture { rep in
+                guard let rep = rep, let png = rep.representation(using: .png, properties: [:]) else { return }
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("page-\(page.name).png"))
+                #if VIMP_NUI_CEF
+                say("picture of page \(page.name) written; \(page.pictures) shown so far")
+                #else
                 say("picture of page \(page.name) written")
+                #endif
             }
         }
     }
@@ -1082,7 +1149,7 @@ guard let token = environment["VIMP_NUI_MAC_TOKEN"], token.utf8.count == 64, tok
 }
 // page.js lies beside the program.
 let beside = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
-guard let script = [beside.appendingPathComponent("page.js"), beside.appendingPathComponent("../host/page.js")].compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
+guard let script = [beside.appendingPathComponent("page.js"), beside.appendingPathComponent("../host/page.js"), beside.appendingPathComponent("../Resources/page.js")].compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
     FileHandle.standardError.write(Data("vimp-nui-host: page.js is missing beside the program. Run launcher/macos/nui/build.sh.\n".utf8))
     exit(2)
 }
@@ -1096,11 +1163,28 @@ guard listener >= 0, withSockaddr(&bound, { bind(listener, $0, $1) }) == 0, list
     exit(3)
 }
 
+#if VIMP_NUI_CEF
+guard VimpCefStart() else {
+    FileHandle.standardError.write(Data("vimp-nui-host: Chromium did not start.\n".utf8))
+    exit(4)
+}
+#endif
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar
 let host = Host(token: token, pageScript: script)
 // Timers in the pages keep their pace while this program is never the active one.
 let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "VI:MP resource pages")
+
+func leave() {
+    #if VIMP_NUI_CEF
+    DispatchQueue.main.async {
+        if let session = host.session { host.end(session, "the launcher is done") }
+        VimpCefStop()
+    }
+    #else
+    exit(0)
+    #endif
+}
 
 Thread.detachNewThread {
     while true {
@@ -1120,7 +1204,7 @@ if isatty(0) == 0 {
             let n = Darwin.read(0, &byte, 1)
             if n == 0 || (n < 0 && errno != EINTR) { break }
         }
-        exit(0)
+        leave()
     }
 }
 signal(SIGUSR1, SIG_IGN)
@@ -1129,7 +1213,7 @@ usr1.setEventHandler { host.snapshot() }
 usr1.resume()
 signal(SIGTERM, SIG_IGN)
 let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-term.setEventHandler { exit(0) }
+term.setEventHandler { leave() }
 term.resume()
 
 print("PORT \(UInt16(bigEndian: bound.sin_port))")
@@ -1137,4 +1221,8 @@ if let main = NSScreen.screens.first {
     say(String(format: "main screen: %.0fx%.0f points, %.0fx pixels a point", main.frame.width, main.frame.height, main.backingScaleFactor))
 }
 say("listening on local port \(UInt16(bigEndian: bound.sin_port))")
+#if VIMP_NUI_CEF
+VimpCefRun()
+#else
 app.run()
+#endif

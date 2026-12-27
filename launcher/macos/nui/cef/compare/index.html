@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Engine comparison</title>
+<style>
+  * { box-sizing: border-box }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; color: #f4f1ea; font: 15px/1.4 "Helvetica Neue", Arial, sans-serif }
+  .card { position: absolute; background: rgba(20, 24, 32, .82); border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px; padding: 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35) }
+  h1 { font-size: 18px; margin: 0 0 10px }
+  #status { left: 30px; bottom: 30px; width: 300px }
+  .bar { height: 10px; border-radius: 5px; background: rgba(255, 255, 255, .16); margin: 6px 0 12px; overflow: hidden }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff7a59, #ffc85c); animation: fill 3s ease-in-out infinite alternate }
+  .bar + p + .bar i { background: linear-gradient(90deg, #35c2b0, #7de2a8); animation-duration: 2s }
+  @keyframes fill { from { transform: translateX(-60%) } to { transform: translateX(0) } }
+  p { margin: 0 }
+  #menu { left: 390px; top: 40px; width: 420px }
+  #menu label { display: grid; grid-template-columns: 110px 1fr; align-items: center; margin: 10px 0 }
+  input, select, textarea { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, .25); background: rgba(0, 0, 0, .35); color: inherit; width: 100% }
+  input[type=range], input[type=checkbox] { padding: 0; accent-color: #ff7a59 }
+  input[type=checkbox] { width: 18px; height: 18px }
+  #list { left: 850px; top: 40px; width: 300px; height: 230px; overflow-y: auto }
+  #list div { padding: 7px 0; border-bottom: 1px solid rgba(255, 255, 255, .1) }
+  #type { left: 850px; top: 300px; width: 300px }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 8px }
+  .grid b { aspect-ratio: 1; border-radius: 8px; display: grid; place-items: center; font-size: 26px; background: rgba(255, 255, 255, .1) }
+  #glass { left: 30px; top: 40px; width: 300px; background: rgba(255, 255, 255, .12); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px) }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1 }
+</style>
+<canvas id="busy" hidden></canvas>
+<section class="card" id="glass"><h1>Vice City · 23:47</h1><p>Weather clear, 27 °C</p><p>Players 48 / 64</p></section>
+<section class="card" id="status"><h1>Benny Aguilar</h1><p>Health</p><div class="bar"><i></i></div><p>Stamina</p><div class="bar"><i></i></div></section>
+<section class="card" id="menu"><h1>Garage</h1>
+  <label>Plate <input id="text" value="" spellcheck="false"></label>
+  <label>Colour <select id="select"><option>Coral</option><option>Teal</option><option>Black</option></select></label>
+  <label>Ride height <input id="range" type="range" min="0" max="100" value="20"></label>
+  <label>Neon <input id="check" type="checkbox" checked></label>
+  <label>Notes <textarea id="notes" rows="2">Leave it by the pier.</textarea></label>
+</section>
+<section class="card" id="list"></section>
+<section class="card" id="type"><h1>Inventory</h1><div class="grid"><b>🔧</b><b>🍔</b><b>💊</b><b>📱</b><b>🔫</b><b>🎣</b></div></section>
+<script>
+  const $ = id => document.getElementById(id), name = GetParentResourceName();
+  const send = (what, value) => fetch(`https://${name}/${what}`, { method: 'POST', body: JSON.stringify(value) });
+  for (let i = 1; i <= 40; i++) $('list').insertAdjacentHTML('beforeend', `<div>Vehicle ${i}</div>`);
+
+  const seen = [];
+  const note = e => seen.push([e.type, e.key ?? e.button ?? '', e.isTrusted]);
+  for (const type of ['keydown', 'keypress', 'keyup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'auxclick', 'wheel', 'copy', 'paste'])
+    addEventListener(type, note, true);
+
+  function abilities() {
+    const media = document.createElement('video'), css = (p, v) => CSS.supports(p, v);
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      agent: navigator.userAgent, scale: devicePixelRatio, size: [innerWidth, innerHeight], secure: isSecureContext, origin: location.origin,
+      video: { mp4_h264: media.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'), webm_vp9: media.canPlayType('video/webm; codecs="vp9, opus"'), webm_av1: media.canPlayType('video/webm; codecs="av01.0.05M.08"'), hevc: media.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') },
+      audio: { mp3: media.canPlayType('audio/mpeg'), aac: media.canPlayType('audio/mp4; codecs="mp4a.40.2"'), ogg_vorbis: media.canPlayType('audio/ogg; codecs="vorbis"') },
+      css: { backdrop: css('backdrop-filter', 'blur(2px)'), nesting: css('selector(&)', '') || CSS.supports('selector(&)'), zoom: css('zoom', '1.2'), scrollbar: css('scrollbar-color', 'red blue'), webkitScrollbar: CSS.supports('selector(::-webkit-scrollbar)'), anchor: css('anchor-name', '--a') },
+      js: { chrome: typeof window.chrome, idle: typeof requestIdleCallback, offscreen: typeof OffscreenCanvas, localStorage: (() => { try { localStorage.x = 1; return localStorage.x === '1' } catch (e) { return String(e) } })() },
+      webgl: gl ? (info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'yes') : 'no',
+    };
+  }
+
+  // Frames a page gets to draw, and the longest wait for one.
+  function frames(ms) {
+    return new Promise(done => {
+      let first, last, n = 0, worst = 0, late = 0;
+      const step = t => {
+        if (first === undefined) first = t; else { n++; const d = t - last; worst = Math.max(worst, d); if (d > 25) late++; }
+        last = t;
+        if (t - first < ms) requestAnimationFrame(step); else done({ fps: +(n * 1000 / (last - first)).toFixed(1), worst: +worst.toFixed(1), late });
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  let stop = false;
+  function busy() {
+    const c = $('busy'), g = c.getContext('2d');
+    c.hidden = false; c.width = innerWidth; c.height = innerHeight;
+    const dots = Array.from({ length: 1500 }, (_, i) => [i * 97 % c.width, i * 53 % c.height, 1 + i % 3, 1 + i % 4]);
+    (function draw() {
+      if (stop) { c.hidden = true; return; }
+      g.clearRect(0, 0, c.width, c.height);
+      for (const d of dots) { d[0] = (d[0] + d[2]) % c.width; g.fillStyle = `hsla(${d[1] % 360} 80% 60% / .5)`; g.beginPath(); g.arc(d[0], d[1], d[3] * 2, 0, 7); g.fill(); }
+      requestAnimationFrame(draw);
+    })();
+  }
+
+  const state = () => ({ text: $('text').value, caret: $('text').selectionStart, select: $('select').value, range: +$('range').value, check: $('check').checked, scroll: $('list').scrollTop, focus: document.activeElement.id, seen: seen.splice(0) });
+  const places = () => Object.fromEntries(['text', 'select', 'range', 'check', 'list'].map(id => { const r = $(id).getBoundingClientRect(); return [id, [r.left, r.top, r.width, r.height].map(Math.round)]; }));
+  addEventListener('message', async e => {
+    const { ask, ms } = e.data;
+    if (ask === 'abilities') send('answer', { abilities: abilities(), places: places() });
+    if (ask === 'frames') send('answer', await frames(ms));
+    if (ask === 'busy') { stop = false; busy(); send('answer', {}); }
+    if (ask === 'calm') { stop = true; send('answer', {}); }
+    if (ask === 'state') send('answer', state());
+    if (ask === 'ping') send('answer', { sent: e.data.sent });
+  });
+</script>

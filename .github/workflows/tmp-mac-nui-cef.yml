@@ -1,0 +1,70 @@
+# Temporary, for one branch: builds the experimental Chromium page host for the Mac (launcher/macos/nui/cef) next to
+# the WebKit one, checks both and compares them. It publishes nothing and never touches the app or a release.
+name: Mac pages with CEF (experiment)
+on:
+  push:
+    branches: [claude/project-thread-1v1zxp]
+    paths:
+      - 'launcher/macos/nui/**'
+      - '.github/workflows/tmp-mac-nui-cef.yml'
+permissions:
+  contents: read
+concurrency:
+  group: mac-nui-cef
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the official CEF build
+        run: |
+          . launcher/macos/nui/cef/cef-pinned.sh
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o cef.tar.bz2 "$cef_url"
+          curl -fsSL --retry 3 -o cef.sha1 "$cef_url.sha1"
+          echo "size: $(stat -f %z cef.tar.bz2)"
+          echo "sha1: $(shasum cef.tar.bz2) / published $(cat cef.sha1)"
+          echo "sha256: $(shasum -a 256 cef.tar.bz2)"
+          test "$(shasum cef.tar.bz2 | cut -d ' ' -f 1)" = "$(cut -c 1-40 cef.sha1)"
+          if [ -n "$cef_sha256" ]; then echo "$cef_sha256  cef.tar.bz2" | shasum -a 256 -c; fi
+          mkdir cef-sdk && tar -xjf cef.tar.bz2 -C cef-sdk --strip-components 1
+      - name: Build the WebKit host
+        run: |
+          n=launcher/macos/nui
+          mkdir -p "$RUNNER_TEMP/webkit"
+          swiftc -target arm64-apple-macos13.0 -O -swift-version 5 -framework AppKit -framework WebKit $n/host/Host.swift -o "$RUNNER_TEMP/webkit/vimp-nui-host"
+          cp $n/host/page.js "$RUNNER_TEMP/webkit/"
+      - name: Build the Chromium host
+        run: sh launcher/macos/nui/cef/build.sh "$RUNNER_TEMP/cef-sdk" "$RUNNER_TEMP/chromium"
+      - name: Sizes
+        run: |
+          cd "$RUNNER_TEMP"
+          app=chromium/vimp-nui-host.app
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.memsize
+          du -sk webkit $app
+          du -sk "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A"/*
+          du -sk "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries"/* "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Resources"/* | sort -rn | head -15
+          ditto -c -k --keepParent $app chromium.zip; ditto -c -k --keepParent webkit webkit.zip
+          ls -l chromium.zip webkit.zip
+      - name: The page host's own checks, WebKit
+        run: |
+          mkdir -p "$RUNNER_TEMP/p1"
+          python3 launcher/macos/nui/tests/host_protocol.py "$RUNNER_TEMP/webkit" "$RUNNER_TEMP/p1" || { tail -50 "$RUNNER_TEMP/p1/host.stderr"; exit 1; }
+      - name: The page host's own checks, Chromium
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/p2"
+          python3 launcher/macos/nui/tests/host_protocol.py "$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS" "$RUNNER_TEMP/p2" || { tail -80 "$RUNNER_TEMP/p2/host.stderr"; exit 1; }
+      - name: Compare
+        if: always()
+        run: python3 launcher/macos/nui/cef/compare/compare.py "$RUNNER_TEMP/compare" webkit="$RUNNER_TEMP/webkit/vimp-nui-host" chromium="$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS/vimp-nui-host"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-nui-comparison
+          path: ${{ runner.temp }}/compare
+          retention-days: 7
