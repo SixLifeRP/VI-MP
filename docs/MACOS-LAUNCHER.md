@@ -49,7 +49,8 @@ The session's `mods` folder holds the game's client files only. `vimp.exe`, whic
 its own Metal renderer. Install it and start the game once with WinMac.app first: that first start translates the
 game's shaders, which takes minutes. Then press Play in VI:MP. The launcher finds a `WinMac` folder in Downloads,
 Applications or your home folder (also inside an unpacked `WinMac-v...` folder); otherwise pick the folder that
-holds `WinMac.app`. With both layers on the Mac the first one found is used, VODKA first: **Settings > Game layer >
+holds `WinMac.app`. Downloads is searched last: macOS asks the player for permission to look in there, so keep the game
+and its layer elsewhere, such as your home folder. With both layers on the Mac the first one found is used, VODKA first: **Settings > Game layer >
 Change** picks the other. WinMac ships no game files and neither does VI:MP: you need your own GTA VI 1.0.2.1.
 
 What VI:MP gives WinMac's `tools/macos/repro-native.sh` (`launcher/macos/Play.swift`):

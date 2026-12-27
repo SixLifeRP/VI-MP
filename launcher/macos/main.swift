@@ -415,30 +415,28 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     // Before the first Play nothing has been looked for yet, so both are named.
     private var runtimeName: String { savedRuntime?.name ?? "VODKA / WinMac" }
 
-    private var runtimeCandidates: [URL] {
-        let downloads = home.appendingPathComponent("Downloads")
-        var found = [
-            downloads.appendingPathComponent("vodka-macos-crossarch-quick-start"),
-            downloads.appendingPathComponent("vodka-macos"),
-            home.appendingPathComponent("Applications/VODKA Launcher.app"),
-            URL(fileURLWithPath: "/Applications/VODKA Launcher.app"),
-        ]
+    // Downloads last, and only when the rest has nothing: macOS asks the player before a program may look in there.
+    private func findRuntime() -> URL? {
+        let valid: (URL) -> Bool = { MacPlay.runtime($0) != nil }
+        let apps = [home.appendingPathComponent("Applications"), URL(fileURLWithPath: "/Applications")]
+        let vodka = ["vodka-macos-crossarch-quick-start", "vodka-macos"]
         // WinMac's zip unpacks into a folder WinMac, or one named after the zip with that folder in it.
-        for parent in [downloads, home, home.appendingPathComponent("Applications"), URL(fileURLWithPath: "/Applications")] {
-            found.append(parent.appendingPathComponent("WinMac", isDirectory: true))
-        }
+        let kept = vodka.map(home.appendingPathComponent) + apps.map { $0.appendingPathComponent("VODKA Launcher.app") }
+            + ([home] + apps).map { $0.appendingPathComponent("WinMac", isDirectory: true) }
+        if let found = kept.first(where: valid) { return found }
+        let downloads = home.appendingPathComponent("Downloads")
+        var found = (vodka + ["WinMac"]).map(downloads.appendingPathComponent)
         let unpacked = (try? FileManager.default.contentsOfDirectory(atPath: downloads.path)) ?? []
         for name in unpacked.sorted(by: >) where name.hasPrefix("WinMac-") {
             let folder = downloads.appendingPathComponent(name, isDirectory: true)
             found += [folder, folder.appendingPathComponent("WinMac", isDirectory: true)]
         }
-        return found
+        return found.first(where: valid)
     }
 
     // Always asks, also when a runtime is already chosen.
     private func pickRuntime() -> MacPlay.Runtime? {
-        let candidates = runtimeCandidates
-        let near = savedRuntime?.root ?? candidates.first { MacPlay.runtime($0) != nil } ?? candidates.first
+        let near = savedRuntime?.root ?? findRuntime() ?? home.appendingPathComponent("Downloads/WinMac")
         let panel = NSOpenPanel()
         panel.title = word("mac.choose_vodka")
         panel.message = word("mac.choose_vodka")
@@ -457,12 +455,9 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
 
     private func currentRuntime() -> MacPlay.Runtime? {
         if let savedRuntime { return savedRuntime }
-        for folder in runtimeCandidates {
-            guard let runtime = MacPlay.runtime(folder) else { continue }
-            defaults.set(folder, forKey: "macVodkaRuntime")
-            return runtime
-        }
-        return pickRuntime()
+        guard let folder = findRuntime() else { return pickRuntime() }
+        defaults.set(folder, forKey: "macVodkaRuntime")
+        return MacPlay.runtime(folder)
     }
 
     private func chooseFolder(key: String, title: String, suggested: URL?, valid: (URL) -> Bool,
