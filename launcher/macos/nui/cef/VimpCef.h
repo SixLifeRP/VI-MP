@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// One browser drawn off-screen into this view, see-through where the page is.
 @interface VimpCefView : NSView
 @property(nonatomic, readonly) NSUInteger pictures;  // how many pictures of the page were shown
+@property(nonatomic, readonly) double copying;       // seconds spent copying them, of the main thread
 - (instancetype)initWithOwner:(id<VimpCefOwner>)owner
                        scheme:(NSString*)scheme
                        script:(nullable NSString*)script

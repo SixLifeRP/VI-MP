@@ -384,7 +384,9 @@ struct Pictures {
     window.SetAsWindowless(nullptr);
     window.shared_texture_enabled = !usePixels;
     CefBrowserSettings settings;
-    settings.windowless_frame_rate = static_cast<int>(std::clamp<NSInteger>(NSScreen.screens.firstObject.maximumFramesPerSecond, 30, 120));
+    const NSInteger asked = [NSProcessInfo.processInfo.environment[@"VIMP_NUI_CEF_FPS"] integerValue];  // to measure with
+    const NSInteger rate = asked > 0 ? asked : std::clamp<NSInteger>(NSScreen.screens.firstObject.maximumFramesPerSecond, 60, 120);
+    settings.windowless_frame_rate = static_cast<int>(rate);
     settings.background_color = 0;
     auto extra = CefDictionaryValue::Create();
     if (script) extra->SetString(kScript, utf8(script));
@@ -438,6 +440,7 @@ struct Pictures {
 
 - (void)accelerated:(IOSurfaceRef)from visible:(CefRect)visible popup:(BOOL)popup {
     if (_closed || !from) return;
+    const CFTimeInterval began = CACurrentMediaTime();
     IOSurfaceRef to = (popup ? _popupPictures : _pagePictures).take(visible.width, visible.height);
     id<MTLTexture> source = textureOf(from, MTLTextureUsageShaderRead);
     id<MTLTexture> target = to ? textureOf(to, MTLTextureUsageRenderTarget) : nil;
@@ -458,10 +461,12 @@ struct Pictures {
     // Chromium takes its picture back when this returns.
     [work waitUntilCompleted];
     if (work.status == MTLCommandBufferStatusCompleted) [self show:to popup:popup];
+    _copying += CACurrentMediaTime() - began;
 }
 
 - (void)pixels:(const void*)bytes width:(int)width height:(int)height popup:(BOOL)popup {
     if (_closed || !bytes) return;
+    const CFTimeInterval began = CACurrentMediaTime();
     IOSurfaceRef to = (popup ? _popupPictures : _pagePictures).take(width, height);
     if (!to || IOSurfaceLock(to, 0, nullptr) != kIOReturnSuccess) return;
     auto* out = static_cast<char*>(IOSurfaceGetBaseAddress(to));
@@ -469,6 +474,7 @@ struct Pictures {
     for (int y = 0; y < height; y++) std::memcpy(out + row * y, static_cast<const char*>(bytes) + wanted * y, wanted);
     IOSurfaceUnlock(to, 0, nullptr);
     [self show:to popup:popup];
+    _copying += CACurrentMediaTime() - began;
 }
 
 - (void)popupShown:(BOOL)shown {

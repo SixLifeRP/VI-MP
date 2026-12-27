@@ -2,6 +2,9 @@
 both. It shows the page on the real screen for about a minute per engine, so run it on a Mac nobody is using.
 
     compare.py <output folder> <name>=<path of a vimp-nui-host> [<name>=<path> ...]
+
+COMPARE_QUICK=1 only counts frames (some 20 seconds each). A name may set variables of the host for its run:
+chromium-pixels,VIMP_NUI_CEF_PIXELS=1=<path>.
 """
 import json, os, pathlib, re, select, signal, socket, struct, subprocess, sys, time
 
@@ -10,6 +13,7 @@ out = pathlib.Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 token = 'cd' * 32
 W, H = 1200, 675
+quick = os.environ.get('COMPARE_QUICK') == '1'
 
 
 def enc(kind, *fields):
@@ -46,13 +50,13 @@ def megabytes(pids):
 
 
 class Run:
-    def __init__(self, name, program):
+    def __init__(self, name, program, more):
         self.name, self.dir = name, out / name
         self.dir.mkdir(exist_ok=True)
         self.before = set(ps())
         self.log = (self.dir / 'host.log').open('wb')
-        env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'VIMP_NUI_CEF_PIXELS')}
-        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir))
+        env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
+        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir), **more)
         t = time.time()
         self.proc = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         assert select.select([self.proc.stdout], [], [], 20)[0], 'the host did not start'
@@ -208,7 +212,15 @@ class Run:
         self.capture('page')
         self.proc.send_signal(signal.SIGUSR1)
         time.sleep(3)
-        result['hud'] = self.load(10000)
+        result['hud'] = self.load(6000 if quick else 10000)
+        if quick:
+            self.ask('busy')
+            time.sleep(1)
+            result['busy'] = self.load(6000)
+            self.ask('calm')
+            self.proc.send_signal(signal.SIGUSR1)
+            time.sleep(1)
+            return self.end(result)
         total, each = megabytes(set(self.pids()))
         result['memory_mb'], result['processes'] = total, {f'{p} {os.path.basename(c[2].split(" --")[0])}': each.get(p) for p, c in self.pids().items()}
         self.ask('busy')
@@ -224,6 +236,9 @@ class Run:
         self.game.sendall(enc(3, 'extra2') + enc(3, 'extra3'))
         time.sleep(1)
         result['input'] = self.input()
+        return self.end(result)
+
+    def end(self, result):
         t = time.time()
         self.proc.stdin.close()
         try:
@@ -239,10 +254,11 @@ class Run:
 
 results = {}
 for pair in sys.argv[2:]:
-    name, program = pair.split('=', 1)
+    name, program = pair.rsplit('=', 1)
+    name, *more = name.split(',')
     print('==', name, flush=True)
     try:
-        results[name] = Run(name, program).run()
+        results[name] = Run(name, program, dict(m.split('=', 1) for m in more)).run()
     except Exception as e:  # one engine failing must not hide the other's numbers
         results[name] = {'failed': f'{type(e).__name__}: {e}'}
         subprocess.run(['pkill', '-f', 'vimp-nui-host'], check=False)

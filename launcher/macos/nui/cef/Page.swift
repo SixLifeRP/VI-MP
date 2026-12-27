@@ -44,6 +44,7 @@ final class Page: NSObject, VimpCefOwner {
     func inspect() { web?.openDevTools() }
     func picture(_ done: @escaping (NSBitmapImageRep?) -> Void) { done(web?.picture()) }
     var pictures: Int { Int(web?.pictures ?? 0) }
+    var copying: Double { web?.copying ?? 0 }
 
     // MARK: what Chromium says
 

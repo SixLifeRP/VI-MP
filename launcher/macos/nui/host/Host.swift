@@ -1035,7 +1035,7 @@ final class Host: NSObject {
                 guard let rep = rep, let png = rep.representation(using: .png, properties: [:]) else { return }
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("page-\(page.name).png"))
                 #if VIMP_NUI_CEF
-                say("picture of page \(page.name) written; \(page.pictures) shown so far")
+                say("picture of page \(page.name) written; \(page.pictures) shown so far, \(Int(page.copying * 1000)) ms copying them, the screen has \(NSScreen.screens.first?.maximumFramesPerSecond ?? 0) a second")
                 #else
                 say("picture of page \(page.name) written")
                 #endif
