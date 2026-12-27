@@ -46,13 +46,33 @@ def megabytes(pids):
     return round(total, 1), each
 
 
+def real_input(x, y, script):
+    """Events of macOS itself at a place of the screen. `script`: JavaScript with mouse(type, button) and key(code, flags)."""
+    done = subprocess.run(['osascript', '-l', 'JavaScript', '-e', f"""
+        ObjC.import('CoreGraphics');
+        const at = {{ x: {x}, y: {y} }}, post = e => {{ $.CGEventPost($.kCGHIDEventTap, e); delay(.05); }};
+        const mouse = (type, button) => post($.CGEventCreateMouseEvent($(), type, at, button));
+        const click = () => {{ mouse($.kCGEventMouseMoved, 0); mouse($.kCGEventLeftMouseDown, 0); mouse($.kCGEventLeftMouseUp, 0); delay(.3); }};
+        const key = (code, flags) => {{ for (const down of [true, false]) {{
+            const e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); post(e); }} }};
+        {script}"""], capture_output=True, text=True, timeout=30)
+    if done.returncode:
+        print(done.stderr)
+
+
+def front():
+    return subprocess.run(['osascript', '-l', 'JavaScript', '-e', "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier"],
+                          capture_output=True, text=True).stdout.strip()
+
+
 class Run:
-    def __init__(self):
-        self.dir = out
+    def __init__(self, name='page', **more):
+        self.dir = out / name
+        self.dir.mkdir(exist_ok=True)
         self.before = set(ps())
         self.log = (self.dir / 'host.log').open('wb')
         env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
-        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir))
+        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir), **more)
         t = time.time()
         self.proc = subprocess.Popen([build / 'vimp-nui-host.app/Contents/MacOS/vimp-nui-host'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         assert select.select([self.proc.stdout], [], [], 40)[0], 'the host did not start'
@@ -195,22 +215,14 @@ class Run:
         time.sleep(1)
         self.ask('state')
         x, y = (a + b for a, b in zip(self.at, self.middle('notes')))
-        script = f"""
-            ObjC.import('CoreGraphics');
-            const at = {{ x: {x}, y: {y} }}, post = e => {{ $.CGEventPost($.kCGHIDEventTap, e); delay(.05); }};
-            const mouse = (type, button) => post($.CGEventCreateMouseEvent($(), type, at, button));
-            const key = (code, flags) => {{ for (const down of [true, false]) {{
-                const e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); post(e); }} }};
-            mouse($.kCGEventMouseMoved, 0); mouse($.kCGEventLeftMouseDown, 0); mouse($.kCGEventLeftMouseUp, 0); delay(.3);
+        real_input(x, y, """
+            click();
             key(0, 1 << 18); key(51, 0);          // Control+A, Backspace
             key(0, 0); key(11, 1 << 17); key(8, 0);  // a B c
             key(123, 1 << 21); key(51, 0);        // left, Backspace
             key(14, 1 << 19); key(14, 0);         // Option+e, a dead accent on the US layout, then e
             mouse($.kCGEventRightMouseDown, 1); mouse($.kCGEventRightMouseUp, 1);
-        """
-        done = subprocess.run(['osascript', '-l', 'JavaScript', '-e', script], capture_output=True, text=True, timeout=30)
-        if done.returncode:
-            print(done.stderr)
+        """)
         time.sleep(.5)
         state = self.ask('state')
         self.capture('window-mode')
@@ -221,6 +233,49 @@ class Run:
             'right click': {'ok': 'contextmenu' in kinds, 'got': kinds[-4:]},
             'one press, one event': {'ok': kinds.count('mousedown') == 2, 'got': kinds.count('mousedown')},
         }
+
+    def held_mouse(self):
+        """The in-game mode over a window that hides and pins the cursor as WinMac does."""
+        program = out / 'wine-captured-game'
+        subprocess.run(['xcrun', 'swiftc', '-O', '-swift-version', '5', here / 'CapturedGame.swift', '-o', program], check=True)
+        self.game.sendall(enc(5, 'garage', '0', '0', '0'))
+        game = subprocess.Popen([program, *map(str, self.at), str(W), str(H)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        os.set_blocking(game.stdout.fileno(), False)
+        x, y = (a + b for a, b in zip(self.at, self.middle('notes')))
+        results = {}
+
+        def step(label, wanted, do, got):
+            game.stdout.read()
+            do()
+            time.sleep(1)
+            value = got()
+            results[label] = {'ok': value == wanted, 'got': value}
+        said = lambda: (game.stdout.read() or b'').decode().split()
+        focus = lambda *f: self.game.sendall(enc(5, 'garage', *f))
+        hidden = lambda: json.loads((self.dir / 'status.json').read_text())['hidden']
+        try:
+            time.sleep(2)
+            step('a click in the game takes the mouse', ['captured'], lambda: real_input(x, y, 'click();'), said)
+            step('the page is shown over the game', '', lambda: None, hidden)
+            step('a page that only wants the keyboard leaves it', [], lambda: focus('1', '0', '0'), said)
+            step('one that keeps the game\'s input too', [], lambda: focus('1', '1', '1'), said)
+            step('one with the cursor frees it', ['free'], lambda: focus('1', '1', '0'), said)
+            self.ask('state')
+            step('and gets the real mouse and keys', 'ab', lambda: real_input(x, y, 'click(); key(0, 1 << 18); key(51, 0); key(0, 0); key(11, 0);'),
+                 lambda: self.ask('state')['notes'])
+            self.capture('page')
+            step('without taking the game\'s mouse again', [], lambda: None, said)
+            step('the game has the front after it', (['key'], str(game.pid)), lambda: focus('0', '0', '0'), lambda: (said(), front()))
+            step('and takes the mouse at the next click', ['captured'], lambda: real_input(x, y, 'click();'), said)
+            focus('1', '1', '0')
+            time.sleep(1)
+            finder = lambda: subprocess.run(['open', '-a', 'Finder'], check=True)
+            step('another program hides the page', 'another program is in front', finder, hidden)
+            step('and keeps the front when the page closes', False, lambda: focus('0', '0', '0'), lambda: front() in (str(game.pid), str(self.proc.pid)))
+        finally:
+            game.stdin.close()
+            game.wait(5)
+        return results
 
     def capture(self, label):
         time.sleep(.4)
@@ -274,17 +329,21 @@ class Run:
         return result
 
 
-run = None
+runs, result = [], {}
 try:
-    run = Run()
-    result = run.run()
+    runs.append(Run())
+    result = runs[0].run()
+    runs.append(Run('held-mouse', VIMP_NUI_MAC_TEST='0', VIMP_NUI_MAC_TAKES_MOUSE='1'))
+    result['held_mouse'] = runs[1].held_mouse()
+    runs[1].end({})
 finally:
-    if run and run.proc.poll() is None:
-        run.proc.kill()
-    print((out / 'host.log').read_text(errors='replace')[-6000:], flush=True)
+    for run in runs:
+        if run.proc.poll() is None:
+            run.proc.kill()
+        print((run.dir / 'host.log').read_text(errors='replace')[-6000:], flush=True)
+    print(json.dumps(result, indent=1, ensure_ascii=False))
 (out / 'results.json').write_text(json.dumps(result, indent=1, ensure_ascii=False))
-print(json.dumps(result, indent=1, ensure_ascii=False))
-failed = [name for part in ('input', 'window_mode') for name, step in result[part].items() if not step['ok']]
+failed = [name for part in ('input', 'window_mode', 'held_mouse') for name, step in result[part].items() if not step['ok']]
 if result['left_behind'] or result['seconds_to_end'] is None:
     failed.append('it ends with everything it started')
 print('FAILED: ' + ', '.join(failed) if failed else 'All input arrives.')

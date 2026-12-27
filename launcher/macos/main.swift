@@ -540,6 +540,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                 errorKey = "mac.play_nui_failed"
                 host = try await Task.detached {
                     try MacNUIHost.start(directory: nuiDirectory, host: chromium.host(in: nuiDirectory),
+                                         takesMouse: runtime.kind == .winmac,
                                          modsDirectory: folder.appendingPathComponent("mods", isDirectory: true),
                                          program: MacPlay.sessionProgram(folder),
                                          logURL: folder.appendingPathComponent("nui-host.log"))

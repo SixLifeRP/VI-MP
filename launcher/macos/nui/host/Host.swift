@@ -322,6 +322,9 @@ final class Host: NSObject {
     let pageScript: String
     let testing = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_TEST"] == "1"
     let debugDir = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_DEBUG_DIR"]
+    /// WinMac steers the camera with the Mac's own mouse: it hides and pins the cursor after a click in the game and lets
+    /// go only when the game's window loses the keyboard. A page that wants the cursor then has to take the front.
+    let takesMouse = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_TAKES_MOUSE"] == "1"
     /// Not tried in the game yet, so off unless asked for: see `refresh`.
     let keepUnderArrow = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_UNDER_ARROW"] == "1"
     var session: Session?
@@ -579,17 +582,19 @@ final class Host: NSObject {
         let page = focused
         for other in pages.values where other !== page { other.focus(false) }
         page?.focus(true)
-        if let page = page, focus.kb { panel.makeFirstResponder(page.view) } else if !focus.kb { panel.makeFirstResponder(nil) }
-        if ingame {
+        let mouse = focus.cursor && !focus.keep
+        let own = page != nil && (ingame ? takesMouse && mouse : focus.kb || mouse)
+        if let page = page, focus.kb || own { panel.makeFirstResponder(page.view) } else { panel.makeFirstResponder(nil) }
+        if ingame && !own {
             releaseFront()
             return
         }
         // Window mode (no in-game sections, or the game gave them up): as vimp.exe does on Windows, the page's
         // window takes the front while a page wants the keyboard, or the mouse without keeping the game's input.
-        if page != nil && (focus.kb || (focus.cursor && !focus.keep)) {
+        if own {
             if tookFront == nil {
                 tookFront = NSWorkspace.shared.frontmostApplication
-                say("page \(focus.res) takes the keyboard and the mouse (window mode)")
+                say("page \(focus.res) takes the keyboard and the mouse (\(ingame ? "the game's layer holds the mouse" : "window mode"))")
             }
             panel.ignoresMouseEvents = false
             NSApp.activate(ignoringOtherApps: true)
@@ -604,7 +609,10 @@ final class Host: NSObject {
         panel.ignoresMouseEvents = true
         guard let back = tookFront else { return }
         tookFront = nil
-        if back.processIdentifier != getpid() { back.activate(options: []) }
+        // Only what we took: the player may have gone to another program meanwhile.
+        guard back.processIdentifier != getpid(), panel.isKeyWindow || NSApp.isActive else { return }
+        if #available(macOS 14, *) { NSApp.yieldActivation(to: back) }
+        back.activate(options: [])
     }
 
     // MARK: where the game is
@@ -614,7 +622,8 @@ final class Host: NSObject {
         let name = (app?.executableURL?.lastPathComponent ?? "").lowercased()
         frontIsWine = app == nil || name.hasPrefix("wine") || testing
         if let app = app, name.hasPrefix("wine") { winePid = app.processIdentifier }
-        refresh()
+        // Back in the game while a page still has the keyboard and the mouse: they are the page's again.
+        if tookFront != nil, app?.processIdentifier == tookFront?.processIdentifier { applyFocus() } else { refresh() }
     }
 
     func placed(_ p: Place) {
@@ -678,7 +687,7 @@ final class Host: NSObject {
         else if !place.visible { why = "the game's window is hidden or minimized" }
         else if target == nil { why = "the game's window has no size yet" }
         else if tookFront == nil && !place.front { why = "the game is not in front (Wine)" }
-        else if tookFront == nil && !frontIsWine { why = "another program is in front" }
+        else if !(frontIsWine || (tookFront != nil && NSApp.isActive)) { why = "another program is in front" }
         if why.isEmpty, let rect = target {
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastLayerLook > 0.2 {
@@ -754,7 +763,7 @@ final class Host: NSObject {
     // MARK: keys and mouse the game hands over
 
     func input(_ events: [InputEvent]) {
-        guard ingame, let page = focused, page.ready, place.w > 0 else { return }
+        guard ingame, tookFront == nil, let page = focused, page.ready, place.w > 0 else { return }
         let k = panel.frame.width / CGFloat(place.w)  // the game's pixels to the page's
         for (i, e) in events.enumerated() {
             let mods = e.mods & 0x0F, buttons = (e.mods >> 8) & 0x1F

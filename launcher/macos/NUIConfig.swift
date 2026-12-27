@@ -46,7 +46,8 @@ final class MacNUIHost: @unchecked Sendable {
     // Call off the main thread. Only the disposable session's mods folder is changed.
     // `program`: the session's vimp.exe, which the shim passes every other command to.
     // `host`: the page host with the Chromium the launcher downloaded in it (Chromium.swift).
-    static func start(directory: URL, host: URL, modsDirectory: URL, program real: URL, logURL: URL, timeout: TimeInterval = 20) throws -> MacNUIHost {
+    // `takesMouse`: the game's layer hides the Mac's cursor for the camera (WinMac), so a page with the cursor takes the front.
+    static func start(directory: URL, host: URL, takesMouse: Bool = false, modsDirectory: URL, program real: URL, logURL: URL, timeout: TimeInterval = 20) throws -> MacNUIHost {
         let fm = FileManager.default
         let executable = program(of: host)
         let shim = directory.appendingPathComponent("vimp-nui-mac.exe")
@@ -75,6 +76,7 @@ final class MacNUIHost: @unchecked Sendable {
         let allowed = Set(["HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL"])
         var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
         env["VIMP_NUI_MAC_TOKEN"] = token
+        if takesMouse { env["VIMP_NUI_MAC_TAKES_MOUSE"] = "1" }
         process.environment = env
         process.standardInput = input
         process.standardOutput = ready

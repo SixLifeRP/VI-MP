@@ -88,6 +88,11 @@ from the shell:
 - **Keys and mouse.** Mouse and wheel are CEF's events. Keys go through the DevTools protocol, which also carries the
   editing command (move by word, copy, paste) that AppKit would give Chromium on a Mac. When the game gives the in-game
   mode up, the window takes the keyboard and the mouse itself and passes them on the same way.
+- **WinMac's mouse.** After a click in the game WinMac hides and pins the Mac's cursor for the camera, until the game's
+  window loses the keyboard. So under WinMac a page with the cursor (without `SetNuiFocusKeepInput`) takes the front, with
+  the keyboard and the mouse, and gives it back when it closes; the next click in the game steers the camera again. The
+  game's own keys do not arrive meanwhile. A page that keeps the game's input has no visible cursor there: F6 is WinMac's
+  key to let go of the mouse.
 - **Addresses.** A page is `nui://<resource>/<file>`, served from what the game sent.
   `https://cfx-nui-<resource>/…` is turned into that. `https://<resource>/<name>` is a callback.
 
