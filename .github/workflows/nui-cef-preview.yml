@@ -116,6 +116,14 @@ jobs:
           python tools/nui-integration/run.py --host "$helper" --surface --input --profile --timeout 45 | Tee-Object -FilePath "$env:RUNNER_TEMP/nui-cef-integration.json"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: Test the pages in the world and the launcher's page in the game with Chromium
+        env:
+          VIMP_TEST_NUI_EXE: ${{ runner.temp }}\VI-MP-NUI-CEF-Game\nui-cef\vimp_nui_game.exe
+          VIMP_TEST_VIMP_EXE: ${{ runner.temp }}\VI-MP-NUI-CEF-Game\vimp.exe
+        run: |
+          cargo test --release --locked -p vimp --test nui_dui --test ingame -- --test-threads=1 --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'

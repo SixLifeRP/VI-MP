@@ -1,7 +1,7 @@
 // launcherpage.h: the launcher's page in the game (F2).
 //
-// It is the launcher's own page, not a copy: `vimp ingame` (cli/src/ingame.rs) runs it with the launcher's code in a
-// window off the screen, and its picture is drawn in the game's frame over everything, as the resources' pages are
+// It is the launcher's own page, not a copy: `vimp ingame` (cli/src/ingame.rs) runs it with the launcher's code,
+// Chromium draws it (cli/src/launcher_page.rs), and its picture is drawn in the game's frame over everything, as the resources' pages are
 // (nui_surface.h: Source::Launcher). While it is open the keyboard and the mouse are its own.
 //
 // No server can open, read or use it. It is a program and a browser of its own, apart from the one that has the
@@ -9,7 +9,7 @@
 // export leads here, and what a script asks of the pages' focus or cursor meanwhile waits (nuisurf::setFocus).
 //
 // The program is started the first time the page is opened and kept, hidden, for the next one. If it cannot run (an
-// older vimp.exe, no WebView2, no drawing in the game), step() says so and settings.h opens its own menu, as before.
+// older vimp.exe, Chromium not complete, no drawing in the game), step() says so and settings.h opens its own menu, as before.
 #pragma once
 #include <windows.h>
 

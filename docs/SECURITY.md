@@ -17,7 +17,8 @@ Everything below is checked against the source; file references are to this repo
 | `vimp.exe play` | the window, or you in a terminal | no (from the window) | puts the client into the game layer's `mods` folder and starts the layer (`cli/src/main.rs`) |
 | `vimp.exe mods-guard` | `vimp play`, only when there was something else in `mods` to set aside | no | waits until the game closes, then puts `mods` back as it was; then exits. `vimp play` prints its pid and log path; it writes `mods-guard.log` beside `config.ini` (`cli/src/modguard.rs`) |
 | the game layer (`larp.exe`, `vodka.exe`, `victory.exe`...) | `vimp play` | its own | the program that runs the game; VI:MP starts it the way its own launcher would (`cli/src/runtime.rs`) |
-| `vimp.exe ingame` | `vimp.dll`, the first time you press F2 in the game | off the screen | the launcher's own page, drawn in the game ([below](#the-launchers-page-in-the-game)); it ends with the game (`cli/src/ingame.rs`, `client/launcherpage.cpp`) |
+| `vimp.exe ingame` | `vimp.dll`, the first time you press F2 in the game | no | the launcher's own page, drawn in the game ([below](#the-launchers-page-in-the-game)); it ends with the game (`cli/src/ingame.rs`, `client/launcherpage.cpp`) |
+| `nui-cef\vimp_nui_game.exe` and its own children | `vimp.dll` for the servers' pages, and `vimp.exe ingame` for the launcher's | no | Chromium, in its sandbox: draws those pages in the game (`experiments/nui-cef/`, [NUI-CEF.md](NUI-CEF.md)) |
 | `vimp.exe servers --public --tsv` | `vimp.dll`, inside the game (F2 > Servers) | no | reads the public list and asks each server for players and ping, prints them and exits (`cli/src/main.rs`, `client/lobby.h`) |
 | `vimp.exe play <server> --after-pid <game>` | `vimp.dll`, when you pick a server in F2 | no | waits for that game to close, then starts it again on the server, as Connect does |
 | `vimp.exe nui` | `vimp.dll`, inside the game | a transparent page over the game | shows a server resource's HTML page (with the Chromium in `nui-cef\`), talking to the game over a local-only socket (`cli/src/nui.rs`, `client/nui.cpp`). Once the game has ended it tells the server the player left (`cli/src/goodbye.rs`) |
@@ -39,9 +40,9 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   layer that lost to newer ones when VI:MP moved them here from the `mods` folders (`cli/src/clientdata.rs`).
 - **`nui-cef\` beside `vimp.exe`**: Chromium for resource pages. Before a game starts, the files that are missing or
   changed are downloaded from this version's GitHub release, each checked against the SHA-256 that came with the version ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)).
-- **`%LOCALAPPDATA%\ViMP\`**: `webview\`, `webview-ingame\`, `nui\` (WebView2's own data for the window, its page in the game and the
-  resource pages) and
-  `nui-cef\` (Chromium's), and
+- **`%LOCALAPPDATA%\ViMP\`**: `webview\` (WebView2's own data for the window), `nui-cef\` and `nui-cef-launcher\` (Chromium's,
+  for the servers' pages and for the launcher's page in the game; a build by hand without it uses WebView2 and `nui\` and
+  `webview-ingame\`), and
   for VIctory-family layers a `<family>\...\data` folder, made once from the layer's, because VIctory refuses data
   inside its own folder.
 - **The game layer's folder**: `vimp.dll` in its `mods` folder, and nothing else there. It stays there after the game
@@ -177,10 +178,14 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
 F2 shows the launcher's page over the game. That page can start programs, change settings and see your saved servers, so
 nothing of a server may reach it:
 
-- It runs in a program and a browser of its own (`vimp.exe ingame`, data folder `webview-ingame\`), apart from
-  `vimp.exe nui` and its Chromium (`nui-cef\`), which have the resources' pages. They share no page, frame, storage or socket.
-- The game talks to it over two pipes that only the two of them hold: no port and no name another program or a page could
-  look for. It loads its own page from inside `vimp.exe` and refuses to go to any other address.
+- It runs in programs of its own: `vimp.exe ingame`, which does what the page asks, and a Chromium that only draws it
+  (`vimp_nui_game.exe launcher`, data folder `nui-cef-launcher\`). The resources' pages are in another Chromium process
+  with another data folder (`nui-cef\`). They share the program's files, and no page, frame, storage or socket.
+- The game talks to `vimp.exe ingame`, and that to its Chromium, over pipes that only the two ends hold: no port and no name
+  another program or a page could look for. The page comes from inside `vimp.exe`, its browser refuses to go to any other
+  address, and only that page has the way to ask for something.
+- The picture and the keys go through shared memory whose name has the program's number, as the resources' pages do. A
+  page cannot open either; a program running as you could, as it could read your screen and keyboard.
 - No native, event, export or command opens it, closes it or reads it. While it is open, keys and clicks go to it alone:
   a focus or a cursor position a script asks for is kept until it closes, and the cursor's place is not told.
 - Screenshots and game views a resource asks for are taken before it is drawn, so they never have it.
@@ -312,7 +317,7 @@ have no game view. The built-in transport stays on this PC. As with screenshots,
 or forward what it receives. CSS cropping does not restrict which pixels a resource can read or transmit.
 
 A [DUI](NUI.md#pages-in-the-world-dui) (`CreateDui`) is a page a server resource puts on an object of the world, and it
-can be any web address. It opens in its own browser window, off the screen, with no prompt it could show: permissions
+can be any web address. It opens in its own browser, with no window and no prompt it could show: permissions
 (microphone, camera, location, screen), downloads, dialogs and pop-ups are refused, and only a resource's own page
 reaches the resource's callbacks. As with any web page, the site it opens sees the player's IP address.
 

@@ -21,6 +21,20 @@ back to.
 The live game view (WebGL/WebRTC) works in both: WebView2 shares a buffer with the page, CEF answers a request
 to the page's own origin.
 
+Everything VI:MP shows with a browser inside the game is drawn this way: the resource pages over the screen, the
+[pages in the world](NUI.md#pages-in-the-world-dui) (`CreateDui`) and the launcher (F2, and Escape > VI:MP). `cef_host.cpp`
+has a kind for each (`VimpCefKind`), which says whose page gets the bridge to the helper and where its top page may go:
+
+| Kind | Process | Top page |
+|---|---|---|
+| Pages | `vimp_nui_game.exe nui`, one browser | VI:MP's root page, always; each resource is a frame in it |
+| DUI | the same process, one browser each, 60 pictures a second, as pixels | the same root with one resource's page, or any site, which gets no bridge (`cli/src/dui.rs`) |
+| Launcher | `vimp_nui_game.exe launcher`, a process and a profile of its own | the launcher's page, and nothing else can load (`cli/src/launcher_page.rs`) |
+
+The launcher's process only draws: `vimp.exe ingame` starts it and answers its page over its standard input and output
+([SECURITY.md](SECURITY.md#the-launchers-page-in-the-game)). The launcher's window outside the game stays on the WebView2
+that Windows already has: it is what downloads Chromium.
+
 The game candidate loads CEF through its Windows sandbox bootstrap, preserves a separate profile under
 `%LOCALAPPDATA%\ViMP\nui-cef`, and keeps resource storage origin-scoped. WebView2 cache/storage is not
 imported. If the helper does not connect within 60 seconds, or ends before it does, the game starts it once more and
@@ -62,7 +76,9 @@ pictures that reach the "game" each second and the helper's processor, graphics 
   (`--autoplay-policy=no-user-gesture-required`, no renderer backgrounding or timer throttling).
 
 `cli/tests/nui_media.rs`, `nui_raw.rs` and `nui_audio.rs` run against CEF when `VIMP_TEST_NUI_EXE` names
-`nui-cef\vimp_nui_game.exe`.
+`nui-cef\vimp_nui_game.exe`. The [Windows workflow](../.github/workflows/nui-cef-preview.yml) runs `nui_dui.rs` (the pages in
+the world, with their pictures) and `ingame.rs` (the launcher's page, with `VIMP_TEST_VIMP_EXE` naming a `vimp.exe` that has
+`nui-cef\` beside it) against it on each pull request.
 
 ## What to borrow from FiveM
 
