@@ -70,7 +70,7 @@ runs, as before, and puts theirs back after.
 | `G` | Get in a car as a passenger |
 | `F2` | The launcher, inside the game: servers (Connect twice restarts the game on one), resources, news and settings. Esc or `F2` closes it. Updating VI:MP and running your own server are done in the launcher's window |
 | `Shift` + `F2` | The quick menu: Servers (Enter twice restarts the game on one), Settings (interface, chat, voice; saved at once), Debug. Tab switches pages. When a server's page asks for your microphone or webcam, it opens on the answer |
-| `Esc` | The game's pause menu, with two entries after Settings, each asking first: Disconnect (on a server: leaves it and stays in the game) and Quit Game, in the game's language. Not there with modsdk's loader, which has its own entry there |
+| `Esc` | The game's pause menu, with VI:MP's entries after Settings: VI:MP (opens the launcher inside the game, as `F2`) and, each asking first and in the game's language, Disconnect (on a server: leaves it and stays in the game) and Quit Game. Not there with modsdk's loader, which has its own entry there |
 | `F3` | Show or hide the player list |
 | `F8` | The console ([CONSOLE.md](CONSOLE.md)) |
 | `F11` | Debug panel, once "Debug panel" is on in F2 |

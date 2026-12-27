@@ -712,8 +712,8 @@ check (`mapreveal::badSite`), inside an SEH guard that turns it off on a fault:
 
 ## The VI:MP entry in the game's pause menu (`client/pausemenu.cpp`)
 
-Escape > Disconnect and Quit Game (`client/pausemenu_rows.h`; its VI:MP entry, servers and settings, is hidden for
-now: `kShowList`). The game rebuilds its pause menu from a layout
+Escape > VI:MP, Disconnect and Quit Game (`client/pausemenu_rows.h`). VI:MP opens the launcher in the game: no function
+that closes the menu is known, so the client presses Escape for the player and opens it once the menu is gone. The game rebuilds its pause menu from a layout
 document (`pause_menu/screens/root/pause_menu_main`, RBF0) each time it opens; we hand it that layout with our entry
 built in (`client/third_party/modsdk/pause_menu.cpp`), and take the events of our entries. Two inline hooks
 (MinHook, the copy `client/host` uses), after the build check and the first bytes below; either check failing, or `modsdk.dll` in the game (its

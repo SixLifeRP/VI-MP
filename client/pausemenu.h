@@ -1,4 +1,4 @@
-// pausemenu: a VI:MP entry in the game's own pause menu (Escape), drawn by the game in its own style.
+// pausemenu: VI:MP's entries in the game's own pause menu (Escape), drawn by the game in its own style.
 //
 // The pause menu has no native to add an entry. modsdk (https://git.gtahub.st/jack/mod-sdk, MIT) found how the game
 // builds it, and we take its builder (third_party/modsdk: pause_menu, rbf) and do what its two hooks do

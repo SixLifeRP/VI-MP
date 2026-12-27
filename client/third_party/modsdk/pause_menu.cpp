@@ -308,6 +308,7 @@ bool build(const uint8_t* original, size_t size, const std::vector<Page>& pages,
     if (mods_children == nullptr) return fail(error, "Game's subscreen has no children");
     std::vector<Node> main_pages;  // VI:MP: the pages the main list opens itself
     for (size_t p = 0; p < pages.size(); ++p) {
+        if (pages[p].main && pages[p].direct) continue;  // VI:MP: nothing to open
         std::vector<Node> entries;
         for (size_t e = 0; e < pages[p].entries.size(); ++e) {
             Node entry;
@@ -331,7 +332,7 @@ bool build(const uint8_t* original, size_t size, const std::vector<Page>& pages,
     }
     // VI:MP: and while one of the main list's own pages is.
     for (size_t p = 0; p < pages.size(); ++p) {
-        if (!pages[p].main) continue;
+        if (!pages[p].main || pages[p].direct) continue;
         Node page_hide = hidden_template;
         page_hide.child("BindingSetup")->child("Path")->set_text(std::string(kScreen) + page_subscreen(p) + ".Visible");
         main_hides->children.push_back(std::move(page_hide));
@@ -361,7 +362,12 @@ bool build(const uint8_t* original, size_t size, const std::vector<Page>& pages,
         if (!entry_from(*settings, name, pages[p].title, entry, selectable, error)) return false;
         if (!pages[p].icon.empty() && !set_icon(entry, pages[p].icon))
             return fail(error, "the Settings entry has no icon where expected");
-        selectable->children.push_back(element("SubscreenLink", page_subscreen(p)));
+        if (pages[p].direct) {
+            remove_children(*selectable, "ScriptEventOp");
+            selectable->children.push_back(script_event(event_name(p, 0)));
+        } else {
+            selectable->children.push_back(element("SubscreenLink", page_subscreen(p)));
+        }
         Node* last = rbf::find_named(root, before);
         insert_after(*rbf::parent_of(root, last), last, std::move(entry));
         before = name;

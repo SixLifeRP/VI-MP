@@ -403,6 +403,7 @@ void onDevtools(const std::vector<uint8_t>& body);
 bool g_devTools = false;  // this server lets us use the test tools (devToolsStep)
 bool nuiDevtoolsOff() { return serverui::says(scripts::serverConvar("vimp_nui_devtools")) == 0; }
 bool gameInFront();
+void atKey(bool down, WORD vk);
 namespace drops {  // drops.h
 void hello();
 void reset();
@@ -11180,8 +11181,7 @@ void tickBody() {
         mouseblock::step(nui::cursorTaken(), scripts::gameMouseBlockedBy(), now);  // under the launcher's page
         syscursor::step(now);
         lobby::draw(pausekeep::menuUp() || nuisurf::launcherShown());
-        pausemenu_rows::step(pausekeep::menuUp());
-        pausemenu_rows::frame(now);
+        pausemenu_rows::frame(now, pausekeep::menuUp());
         settings::frame(now);
         console::frame(now);
         return;
@@ -11738,8 +11738,7 @@ void tickBody() {
     }
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
-    pausemenu_rows::step(pausekeep::menuUp());
-    pausemenu_rows::frame(now);  // the VI:MP entry of the game's pause menu (pausemenu_rows.h)
+    pausemenu_rows::frame(now, pausekeep::menuUp());  // VI:MP's entries of the game's pause menu (pausemenu_rows.h)
     settings::frame(now);
     // The F8 console and resmon on top of everything (console.h).
     g_step = "console";

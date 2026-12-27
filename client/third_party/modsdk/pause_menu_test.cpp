@@ -274,6 +274,37 @@ void test_main_pages() {
           "nothing of the VI:MP list is left");
 }
 
+// VI:MP: an entry of the main list that acts at once (VI:MP itself, which opens the launcher).
+void test_direct_page() {
+    using modsdk::rbf::find_named;
+    const std::vector<uint8_t> in = small_menu();
+    pm::Entry entry;
+    entry.label = "VI:MP";
+    const std::vector<pm::Page> pages = {pm::Page{"VI:MP", {entry}, true, "", true}, pm::Page{"Quit", {entry}, true}};
+    std::vector<uint8_t> out;
+    std::string error;
+    check(pm::build(in.data(), in.size(), pages, out, &error), "a menu with a direct entry builds: " + error);
+    modsdk::rbf::Document doc;
+    check(modsdk::rbf::parse(out.data(), out.size(), doc, &error), "and reads back: " + error);
+    Node& root = doc.root;
+    Node* settings = find_named(root, "PREFAB_List_Item_Settings");
+    Node* direct = find_named(root, "PREFAB_List_Item_Vimp_Main_0");
+    Node* quit = find_named(root, "PREFAB_List_Item_Vimp_Main_1");
+    check(settings && direct == settings + 1 && quit == settings + 2, "it comes first after Settings");
+    Node* selectable = direct ? find_named(*direct, "selectable") : nullptr;
+    check(selectable && count_text(*selectable, "HashParameter", "VIMP_0_0") == 1 &&
+              count_text(*selectable, "EventChannel", "PAUSE_MENU") == 1 && !selectable->child("SubscreenLink") &&
+              !selectable->child("FlowOp"),
+          "selecting it sends its event and opens nothing");
+    check(direct && count_text(*direct, "RawText", "VI:MP") == 1, "its label is the page's title");
+    check(!find_named(root, "SS_Vimp_Page_0") && find_named(root, "SS_Vimp_Page_1") &&
+              count_text(root, "Path", "@.SCRN_PauseMenu.Children.SS_Vimp_Page_0.Visible") == 0,
+          "no subscreen of its own, and the next page keeps its own");
+    uint32_t select[3] = {0xB841988C, 0, pm::name_hash("VIMP_0_0")};
+    const pm::Event e = pm::decode(pm::kChannel, select, pages);
+    check(e.kind == pm::Event::Kind::Select && e.page == 0 && e.entry == 0, "its event names it");
+}
+
 }  // namespace
 
 int main() {
@@ -282,6 +313,7 @@ int main() {
     test_decode();
     test_refusals();
     test_main_pages();
+    test_direct_page();
     test_build_on_the_game();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

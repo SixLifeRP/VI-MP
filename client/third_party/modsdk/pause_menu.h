@@ -54,6 +54,8 @@ struct Page {
                         // (with only such pages there is no VI:MP entry)
     std::string icon = {};  // VI:MP: a main page's icon, of the game's pausemenu_textures ("" keeps Settings'); it has a
                         // second one for the entry in focus, <icon>_focus
+    bool direct = false;  // VI:MP: a main page's entry opens nothing: it is its only entry, and selecting it sends
+                          // that one's event
 };
 
 // The game's hash of a name: one-at-a-time over the lowercased name.
