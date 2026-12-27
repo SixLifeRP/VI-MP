@@ -66,7 +66,7 @@ def front():
 
 
 class Run:
-    # `bar`: black bars that wide at the left and the right of the game's picture, as WinMac leaves. `self.at` and
+    # `bar`: black bars that high above and below the game's picture, as WinMac leaves. `self.at` and
     # W x H are always the picture.
     def __init__(self, name='page', bar=0, **more):
         self.dir = out / name
@@ -93,9 +93,9 @@ class Run:
         self.screen = [int(n) for n in screen.groups()]
         sw, sh = self.screen[:2]
         self.at = ((sw - W) // 2, (sh - H) // 2)
-        self.window = (self.at[0] - bar, self.at[1], W + 2 * bar, H)
+        self.window = (self.at[0], self.at[1] - bar, W, H + 2 * bar)
         x, y, w, h = self.window
-        self.shim.sendall(f'G 1 1 {x} {y} {w} {h} {sw} {sh} {bar} 0 {W} {H}\nS F {W} {H} FE IN IE\n'.encode())
+        self.shim.sendall(f'G 1 1 {x} {y} {w} {h} {sw} {sh} 0 {bar} {W} {H}\nS F {W} {H} FE IN IE\n'.encode())
         t = time.time()
         self.game.sendall(enc(1, 'garage', 'index.html', (here / 'page.html').read_bytes()) + enc(2, 'garage', 'index.html'))
         answer = self.ask('abilities')
@@ -268,10 +268,9 @@ class Run:
             step('and gets the real mouse and keys', 'ab', lambda: real_input(x, y, 'click(); key(0, 1 << 18); key(51, 0); key(0, 0); key(11, 0);'),
                  lambda: self.ask('state')['notes'])
             self.capture('page')
-            left = self.window[0] + 10
-            step('a click on a black bar stays with the page', [], lambda: real_input(left, y, 'click();'), said)
+            step('a click on a black bar stays with the page', [], lambda: real_input(x, self.at[1] - 6, 'click();'), said)
             status = json.loads((self.dir / 'status.json').read_text())
-            step('the page covers the game\'s picture and not the bars', [self.at[0] - self.window[0], 0, W, H], lambda: None, lambda: status['picture'])
+            step('the page covers the game\'s picture and not the bars', [0, self.at[1] - self.window[1], W, H], lambda: None, lambda: status['picture'])
             step('and its own size is the picture\'s', [W, H], lambda: None, lambda: self.ask('state')['size'])
             step('without taking the game\'s mouse again', [], lambda: None, said)
             step('the game has the front after it', (['key'], str(game.pid)), lambda: focus('0', '0', '0'), lambda: (said(), front()))
