@@ -1392,6 +1392,7 @@ struct Remote : anim::CopyFight {
     gait::Storey storey;      // its player stands on something, it under it
     gait::RunKick runKick;    // put into the running motion when it does not get going
     gait::GapGlide gapGlide;  // moved a little each frame while it sprints behind its player
+    gait::WalksInPlace inPlace;  // its legs go and it gets nowhere
     bool hurry = false;       // to the spot of its player, who stands (gait.h, spotPace)
     gait::SlowRun slowRun;    // it is told to run and does not go at its player's speed
     gait::WalkPace walkPace;  // more pace for a copy that walks slower than it is told (it limps)
@@ -7514,12 +7515,40 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
                      static_cast<unsigned long long>(gait::RunKick::kCheckMs), own, spNow, o.behind, ++lines == 40 ? " (last such line)" : "");
         }
     }
+    // It walks or runs and gets nowhere: taken along its player's way (gait.h, WalksInPlace).
+    if (rm.kind == ENTITY_PLAYER) {
+        static int lines = 0;
+        gait::WalksInPlace& w = rm.inPlace;
+        const bool told = onFoot && rm.psAt && !o.place && !brakes && !mayStop && !aimHolds && !rm.psStopping && !rm.meleeOn && !rm.jumpAnim &&
+                          now - rm.lastJump > 1500;
+        const bool was = w.on;
+        const float says = entity_view::speed(rm.ped);
+        float go = 0.0f;
+        const gait::WalksInPlace::Do what = w.step(told, says, curA, p.pos, p.vel, now, go);
+        const float d[3] = {p.pos[0] - curA[0], p.pos[1] - curA[1], p.pos[2] - curA[2]}, off = std::hypot(d[0], d[1]);
+        if (what != gait::WalksInPlace::NOTHING && pedOrdersOk(rm.ped)) {
+            const float k = what == gait::WalksInPlace::PLACE || off < 0.01f ? 1.0f : go / off;
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(curA[0] + d[0] * k, curA[1] + d[1] * k, curA[2] + d[2] * k), TRUE, TRUE, FALSE, -1.0f);
+            if (what == gait::WalksInPlace::CARRY) ++rm.diagMove.caught;
+            else rm.psAt = 0;  // a new order from there
+        }
+        if (was != w.on && lines < 60) {
+            ++lines;
+            if (w.on)
+                logf("in place: player %u (%s) goes %.1f m/s: its copy gets nowhere, %.1f m off, though the game says %.1f m/s: taken along", id,
+                     rm.name.c_str(), spNow, w.fromM, says);
+            else
+                logf("in place: player %u (%s): its copy, taken along for %llu ms, is %.1f m off: %s", id, rm.name.c_str(),
+                     static_cast<unsigned long long>(now - w.since), off,
+                     what == gait::WalksInPlace::PLACE ? "pushed back, put at its player" : told ? "it is there or goes by itself" : "something else moves it");
+        }
+    }
     // It sprints as fast as its player and stays behind: brought nearer as it runs (gait.h, GapGlide).
     if (rm.kind == ENTITY_PLAYER) {
         static gait::GapGlide::Trust trust;
         static int lines = 0;
         gait::GapGlide& g = rm.gapGlide;
-        const bool told = runner && rm.psAt && !o.place && !brakes && !mayStop && !aimHolds && !rm.psStopping && !rm.meleeOn && !toCorner &&
+        const bool told = runner && rm.psAt && !rm.inPlace.on && !o.place && !brakes && !mayStop && !aimHolds && !rm.psStopping && !rm.meleeOn && !toCorner &&
                           now - rm.lastJump > 1500 && newestSp > gait::GapGlide::kPlayerMps;
         const bool was = g.on, worked = trust.works();
         const float dx = p.pos[0] - curA[0], dy = p.pos[1] - curA[1], d = std::hypot(dx, dy);

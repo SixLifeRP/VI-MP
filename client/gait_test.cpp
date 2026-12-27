@@ -318,6 +318,42 @@ int main() {
         check(w.step(false, 2.5f, 5, 3, 2, 1000) == 2.5f && w.step(true, 1.0f, NAN, 1, 1, 1016) == 1.0f && w.step(true, 1.8f, 3, 1.5f, 2, 1032) == 1.8f,
               "a run, a bad speed or a faster pace: left as they are");
     }
+    {  // WalksInPlace: legs that go and a copy that gets nowhere. free: from when on it walks by itself; holds: how much of
+       // what it is moved by it keeps.
+        using gait::WalksInPlace;
+        struct Out { int carried = 0, placed = 0; float most = 0, end = 0; bool on = false; };
+        auto walk = [](float mps, int ms, int freeAt, float holds, float says = 0.8f, int dtMs = 16, bool told = true) {
+            WalksInPlace w;
+            Out r;
+            float cur[2] = {0, 0}, pose[2] = {0.2f, 0};
+            const float vel[2] = {mps, 0};
+            for (int t = 1000; t < 1000 + ms; t += dtMs) {
+                float go = 0;
+                const WalksInPlace::Do d = w.step(told, says, cur, pose, vel, static_cast<uint64_t>(t), go);
+                if (d == WalksInPlace::CARRY) cur[0] += go * holds, ++r.carried;
+                if (d == WalksInPlace::PLACE) cur[0] = pose[0], ++r.placed;
+                if (t - 1000 >= freeAt) cur[0] += mps * dtMs / 1000.0f;
+                pose[0] += mps * dtMs / 1000.0f;
+                r.most = std::fmax(r.most, pose[0] - cur[0]);
+            }
+            r.end = pose[0] - cur[0], r.on = w.on;
+            return r;
+        };
+        const Out stuck = walk(1.7f, 6000, 99999, 1.0f);
+        check(stuck.carried > 0 && !stuck.placed && stuck.most < 2.2f, "stuck at a walk: taken along by 2 m, never left to 5");
+        const Out frees = walk(1.7f, 6000, 1700, 1.0f);
+        check(frees.carried > 0 && !frees.on && !frees.placed && frees.end < 1.7f, "it walks by itself again: let go");
+        const Out pushed = walk(1.7f, 4000, 99999, 0.0f);
+        check(pushed.placed == 2 && pushed.most < 3.4f, "pushed back: put at its player, before it is 3.4 m off");
+        check(!walk(1.7f, 6000, 0, 1.0f).carried, "one that walks is left alone");
+        check(!walk(1.7f, 3000, 800, 1.0f).carried, "one that takes 0.8 s to set off is left alone");
+        check(!walk(1.7f, 6000, 99999, 1.0f, 0.1f).carried, "one the game says stands is orderDead's");
+        check(!walk(0.5f, 6000, 99999, 1.0f).carried, "nor for a player who hardly moves");
+        check(!walk(1.7f, 6000, 99999, 1.0f, 0.8f, 16, false).carried, "nor while something else moves it");
+        check(walk(1.7f, 6000, 99999, 1.0f, 0.8f, 66).most < 2.4f, "the same at 15 frames a second");
+        const Out runs = walk(5.0f, 3000, 99999, 1.0f);
+        check(runs.carried > 0 && runs.most < 6.2f, "a runner is taken along too");
+    }
     {  // GapGlide: a copy that sprints as fast as its player, brought nearer. legs: what being moved leaves of its run.
         struct Out { float behind, worst, ahead; int moves; };
         auto sprint = [](GapGlide::Trust& trust, float behind, int ms, float legs, float own = 7.0f, float beside = 0.0f, int dtMs = 16) {

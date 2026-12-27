@@ -320,6 +320,81 @@ struct RunKick {
     }
 };
 
+// Its legs go and it gets nowhere: it walks against something only this game has (a car, a fence, a crate), or that the
+// game no longer moves. The game says it walks, so no order was taken for dead, and it stayed there until it was 5 m off
+// and was placed: 142 times in 3,600 s of moving copies, 82 of them over 2 m, 34 placed (Freeroam logs, 2026-12-24 to 27).
+// It is taken along its player's way until it is there or goes by itself again; pushed back, it is put at its player.
+struct WalksInPlace {
+    static constexpr float kPlayerMps = 0.8f, kOwnMps = 0.3f;  // its player's speed; what the game says of the copy's
+    static constexpr float kShare = 0.35f, kGoesShare = 0.7f;  // of its player's way: under it, it gets nowhere; over it, it goes
+    static constexpr float kFromM = 0.8f, kToM = 0.25f, kFarM = 7.0f, kMoreMps = 1.5f, kHeld = 0.5f;
+    static constexpr uint64_t kWatchMs = 300, kStuckMs = 900, kGapMs = 200, kRestMs = 1000;
+    enum Do { NOTHING, CARRY, PLACE };
+    bool on = false;
+    uint64_t last = 0, since = 0, restTo = 0, stuckMs = 0;
+    float at[2] = {}, told_ = 0, ground = 0, moved = 0, player = 0, secs = 0, fromM = 0;
+    int back = 0;
+
+    void look() { ground = moved = player = secs = 0.0f; }
+    void stop() {
+        on = false;
+        stuckMs = 0;
+        told_ = 0.0f;
+        back = 0;
+        look();
+    }
+    // Once a frame. told: it goes under an order, and nothing else moves it. saysMps: the speed the game says it has.
+    // cur, pose, vel: its place, its player's and their speed. CARRY: go metres toward the pose. PLACE: put at the pose.
+    Do step(bool told, float saysMps, const float cur[2], const float pose[2], const float vel[2], uint64_t now, float& go) {
+        go = 0.0f;
+        const float sp = std::hypot(vel[0], vel[1]);
+        const bool goes = told && std::isfinite(cur[0] + cur[1] + pose[0] + pose[1] + sp) && sp > kPlayerMps;
+        const uint64_t ms = last ? now - last : 0;
+        if (!goes || !last || ms > kGapMs) {
+            stop();
+            last = goes ? now : 0;
+            at[0] = cur[0], at[1] = cur[1];
+            return NOTHING;
+        }
+        if (!ms) return NOTHING;
+        const float dt = static_cast<float>(ms) / 1000.0f;
+        ground += ((cur[0] - at[0]) * vel[0] + (cur[1] - at[1]) * vel[1]) / sp;
+        moved += told_;  // what it was moved by in the last frame, along its player's way
+        told_ = 0.0f;
+        player += sp * dt;
+        secs += dt;
+        last = now, at[0] = cur[0], at[1] = cur[1];
+        const float dx = pose[0] - cur[0], dy = pose[1] - cur[1], d = std::hypot(dx, dy);
+        if (secs * 1000.0f >= static_cast<float>(kWatchMs)) {
+            const uint64_t looked = static_cast<uint64_t>(secs * 1000.0f + 0.5f);
+            const float own = (ground - moved) / player, held = moved > 0.05f ? ground / moved : 1.0f;
+            look();
+            if (!on) {
+                stuckMs = own < kShare && saysMps >= kOwnMps ? stuckMs + looked : 0;
+                if (stuckMs >= kStuckMs && d > kFromM && d < kFarM && now >= restTo) {
+                    on = true, since = now, fromM = d, back = 0;
+                }
+            } else if (held < kHeld) {
+                if (++back >= 2) {
+                    stop();
+                    restTo = now + kRestMs;
+                    return PLACE;
+                }
+            } else {
+                back = 0;
+                if (own > kGoesShare) stop();
+            }
+        }
+        if (!on) return NOTHING;
+        if (d < kToM || d > kFarM) {
+            stop();
+            return NOTHING;
+        }
+        go = std::fmin((sp + kMoreMps) * dt, d);
+        told_ = go * (dx * vel[0] + dy * vel[1]) / (d * sp);
+        return CARRY;
+    }
+};
 // What it lost as it set off, given back. At the top pace a copy goes 7.0 to 7.2 m/s, and so does a player who sprints: no order
 // and no rate makes it faster (blendFor), so its gap stayed for the whole sprint. It is moved to its player's place a little
 // each frame, on top of its own run: at most a seventh of its speed, which the legs do not show.
