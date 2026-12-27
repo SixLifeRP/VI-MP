@@ -6,6 +6,7 @@ on:
     branches: [claude/project-thread-1v1zxp]
     paths:
       - 'launcher/**'
+      - 'client/**'
       - 'tools/package-macos-launcher.sh'
       - '.github/workflows/tmp-mac-nui-cef.yml'
 permissions:
@@ -64,3 +65,151 @@ jobs:
           brew install -q mingw-w64
           bash tools/package-macos-launcher.sh "$RUNNER_TEMP/out"
           ls -l "$RUNNER_TEMP/out"; cat "$RUNNER_TEMP/out/SHA256SUMS.txt"
+
+  player-client:
+    name: player sync client (Windows, no game)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch libopus
+        run: ./tools/fetch-opus.ps1
+
+      # Match the release build, so the optional scripting runtimes cannot break a release unnoticed.
+      - name: Set up the .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Fetch V8
+        run: ./tools/fetch-v8.ps1
+
+      - name: Build the server C# host
+        run: |
+          dotnet build dotnet/CitizenFX.Core.Server -c Release -nologo -v q -o build/server-cs
+          if ($LASTEXITCODE) { throw 'The server C# host build failed' }
+          if (-not (Test-Path build/server-cs/CitizenFX.Core.Server.dll -PathType Leaf)) {
+            throw 'The server C# host was not built'
+          }
+
+      - name: Compile the client with JavaScript and C# and run portable sync tests
+        env:
+          CL: /MP
+        run: |
+          cmake -S client -B build/client -A x64 -DVIMP_JS=ON -DVIMP_CSHARP=ON
+          if ($LASTEXITCODE) { throw 'VI:MP client configure failed' }
+          $tests = @('aim_test', 'alarm_test', 'blast_test', 'burst_test', 'combat_test', 'conbind_test', 'concore_test', 'crashlog_test', 'datadir_test', 'deformation_test', 'doors_test', 'drivetrain_test', 'effects_test', 'emote_test', 'freeroam_handoff_test', 'fuel_test', 'gameevents_test', 'handheld_runtime_off_test', 'handheld_runtime_on_test', 'indoors_test', 'interp_test', 'jitter_test', 'joincard_test', 'loadscreen_test', 'localplate_test', 'map_catalog_test', 'mapper_test', 'heldby_test', 'importhook_test', 'mouseblock_test', 'moved_test', 'nui_device_diag_test', 'nui_media_test', 'nui_profile_test', 'nui_surface_test', 'nui_surface_generation_test', 'onecopy_test', 'picture_test', 'platesync_test', 'playerorder_test', 'profiler_test', 'propshare_test', 'rawkeys_test', 'ride_test', 'scriptpeds_test', 'signtext_test', 'smoothride_test', 'standin_test', 'stun_test', 'syscursor_test', 'tow_test', 'trains_test', 'tuningsync_test', 'unseen_test', 'voice_local_test')
+          # Both targets build the same C# client project after linking; keep those builds separate.
+          cmake --build build/client --config Release --parallel --target vimp vimp_loader vimp_compat
+          if ($LASTEXITCODE) { throw 'VI:MP build failed' }
+          $tests += @('gamehost_camera_adapter_test', 'gamehost_contract_test', 'gamehost_gamepad_test', 'gamehost_ped_test', 'gamehost_presentation_test', 'gamehost_runtime_test', 'gamehost_adapter_test')
+          # The host without a game: giving a lock back after a fault; the console, the name table and the tracer.
+          $tests += @('host_nativelock_test', 'host_doorlist_test', 'host_selftest')
+          cmake --build build/client --config Release --parallel --target scripts_test host_overlay_test map_preview ui_preview sysperf_test @tests
+          if ($LASTEXITCODE) { throw 'VI:MP tests build failed' }
+          # The client's C# assembly is built by vimp's CMake post-build step, as in release.yml.
+          if (-not (Test-Path build/client/Release/cs/CitizenFX.Core.Client.dll -PathType Leaf)) {
+            throw 'The client C# API was not built'
+          }
+          if (-not (Test-Path build/client/Release/v8/v8.dll -PathType Leaf)) {
+            throw 'The V8 runtime was not staged'
+          }
+          foreach ($test in $tests) {
+            & "build/client/Release/${test}.exe"
+            if ($LASTEXITCODE) { throw "$test failed" }
+          }
+          & "build/client/Release/host_overlay_test.exe" design/screenshots/icon-small.png "$env:RUNNER_TEMP/overlay.png"
+          if ($LASTEXITCODE) { throw 'Overlay test failed' }
+          & ./tools/test_ui_preview.ps1 -Exe "build/client/Release/ui_preview.exe"
+          if ($LASTEXITCODE) { throw 'HUD preview test failed' }
+          python tools/test_map_preview.py "build/client/Release/map_preview.exe"
+          if ($LASTEXITCODE) { throw 'Authored map preview test failed' }
+          & "build/client/Release/scripts_test.exe" --language-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "build/client/Release/scripts_test.exe" --session-test
+          if ($LASTEXITCODE) { throw "Client session API test failed" }
+          & "build/client/Release/scripts_test.exe" --presence-test
+          if ($LASTEXITCODE) { throw "Client presence API test failed" }
+          & "build/client/Release/scripts_test.exe" --voice-api-test
+          if ($LASTEXITCODE) { throw "Client voice API test failed" }
+          & "build/client/Release/scripts_test.exe" --draw-test
+          if ($LASTEXITCODE) { throw "Resource drawing test failed" }
+          & "build/client/Release/scripts_test.exe" --plate-test
+          if ($LASTEXITCODE) { throw "Vehicle plate API test failed" }
+          & "build/client/Release/scripts_test.exe" --tuning-test
+          if ($LASTEXITCODE) { throw "Vehicle tuning API test failed" }
+          & "build/client/Release/scripts_test.exe" --ped-test
+          if ($LASTEXITCODE) { throw "Client ped API test failed" }
+          & "build/client/Release/scripts_test.exe" --prop-test
+          if ($LASTEXITCODE) { throw "Client prop API test failed" }
+          & "build/client/Release/scripts_test.exe" --blip-name-test
+          if ($LASTEXITCODE) { throw "Client blip name API test failed" }
+          & "build/client/Release/scripts_test.exe" --network-test
+          if ($LASTEXITCODE) { throw "Client network API test failed" }
+          & "build/client/Release/scripts_test.exe" --callback-test
+          if ($LASTEXITCODE) { throw "Client callback API test failed" }
+          & "build/client/Release/scripts_test.exe" --vehicle-jobs-test
+          if ($LASTEXITCODE) { throw "Client vehicle job lifecycle test failed" }
+          & "build/client/Release/scripts_test.exe" --weapon-remove-test
+          if ($LASTEXITCODE) { throw "Client weapon removal API test failed" }
+          & "build/client/Release/scripts_test.exe" --idle-cam-test
+          if ($LASTEXITCODE) { throw "Client idle camera API test failed" }
+          & "build/client/Release/scripts_test.exe" --game-event-test
+          if ($LASTEXITCODE) { throw "Client gameEventTriggered test failed" }
+
+      # To try a pull request's client in the game before it is merged. Not a release, and gone after 3 days.
+      - uses: actions/upload-artifact@v4 && github.event_name == 'pull_request'
+        with:
+          name: vimp-dll-untested
+          path: build/client/Release/vimp.dll
+          if-no-files-found: error
+          retention-days: 3
+
+      # A resource's C# that tries to read files, reach the network, start programs... must get nowhere. .NET is copied
+      # out of Program Files to where a player has it: a folder of their own.
+      - name: Client C# cannot get out of its box
+        run: |
+          cmake --build build/client --config Release --target cs_test
+          if ($LASTEXITCODE) { throw 'cs_test build failed' }
+          dotnet build dotnet/tests/BoxTest -c Release -nologo -v q -o build/boxtest
+          if ($LASTEXITCODE) { throw 'BoxTest build failed' }
+          New-Item -ItemType Directory -Force build/dotnet | Out-Null
+          Copy-Item "$env:ProgramFiles/dotnet/host", "$env:ProgramFiles/dotnet/shared" build/dotnet -Recurse
+          & build/client/Release/cs_test.exe build/boxtest/BoxTest.net.dll build/dotnet
+          if ($LASTEXITCODE) { throw 'cs_test failed' }
+
+      - name: Test bounded NUI device-loss diagnostics (no game)
+        run: |
+          cmake --build build/client --config Release --parallel --target nui_device_diag_test
+          if ($LASTEXITCODE) { throw 'NUI device-loss diagnostic build failed' }
+          & "build/client/Release/nui_device_diag_test.exe"
+          if ($LASTEXITCODE) { throw 'NUI device-loss diagnostics failed' }
+
+      - name: Resource pages in the game's textures (Direct3D 12, no game)
+        run: |
+          # dui_test needs Windows' capture, which these machines refuse: it is only built here.
+          cmake --build build/client --config Release --parallel --target page_texture_test dui_test
+          if ($LASTEXITCODE) { throw 'Page texture tests build failed' }
+          & "build/client/Release/page_texture_test.exe"
+          if ($LASTEXITCODE) { throw 'page_texture_test failed' }
+
+      - name: Resource pages in a program that stands in for the game (Direct3D 12, mouse and keys)
+        run: |
+          cmake --build build/client --config Release --parallel --target nui_surface_test nui_game_test
+          if ($LASTEXITCODE) { throw 'In-game page tests build failed' }
+          & "build/client/Release/nui_surface_test.exe"
+          if ($LASTEXITCODE) { throw 'nui_surface_test failed' }
+          & "build/client/Release/nui_game_test.exe"
+          if ($LASTEXITCODE) { throw 'nui_game_test failed' }
+      - name: The client, for a test app
+        uses: actions/upload-artifact@v4
+        with:
+          name: vimp-dll
+          path: build/client/Release/vimp.dll
+          retention-days: 7
