@@ -34,22 +34,21 @@ final class MacNUIHost: @unchecked Sendable {
         return values?.isRegularFile == true && values?.isSymbolicLink != true
     }
 
-    private static func program(in directory: URL) -> URL {
-        directory.appendingPathComponent("vimp-nui-host.app/Contents/MacOS/vimp-nui-host")
-    }
+    static let hostName = "vimp-nui-host.app"
+    static func program(of host: URL) -> URL { host.appendingPathComponent("Contents/MacOS/vimp-nui-host") }
 
     static func isAvailable(in directory: URL) -> Bool {
-        let host = program(in: directory)
+        let host = program(of: directory.appendingPathComponent(hostName))
         return regular(host) && FileManager.default.isExecutableFile(atPath: host.path)
             && regular(directory.appendingPathComponent("vimp-nui-mac.exe"))
     }
 
     // Call off the main thread. Only the disposable session's mods folder is changed.
     // `program`: the session's vimp.exe, which the shim passes every other command to.
-    // `chromium`: the framework the launcher downloaded (Chromium.swift).
-    static func start(directory: URL, chromium: URL, modsDirectory: URL, program real: URL, logURL: URL, timeout: TimeInterval = 20) throws -> MacNUIHost {
+    // `host`: the page host with the Chromium the launcher downloaded in it (Chromium.swift).
+    static func start(directory: URL, host: URL, modsDirectory: URL, program real: URL, logURL: URL, timeout: TimeInterval = 20) throws -> MacNUIHost {
         let fm = FileManager.default
-        let executable = program(in: directory)
+        let executable = program(of: host)
         let shim = directory.appendingPathComponent("vimp-nui-mac.exe")
         guard isAvailable(in: directory) else { throw Failure.missingPackage }
         guard regular(real), regular(modsDirectory.appendingPathComponent("vimp.asi")) else { throw Failure.missingClient }
@@ -76,7 +75,6 @@ final class MacNUIHost: @unchecked Sendable {
         let allowed = Set(["HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL"])
         var env = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
         env["VIMP_NUI_MAC_TOKEN"] = token
-        env["VIMP_NUI_CHROMIUM"] = chromium.resolvingSymlinksInPath().path
         process.environment = env
         process.standardInput = input
         process.standardOutput = ready

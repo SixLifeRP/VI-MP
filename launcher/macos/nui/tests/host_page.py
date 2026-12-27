@@ -1,7 +1,7 @@
 """The page host on the real screen: input, both ways it arrives, frames and what they cost. No Wine and no game: this
 script plays both. It shows a page and moves the mouse for about two minutes, so run it on a Mac nobody is using.
 
-    host_page.py <output folder> <folder with vimp-nui-host.app and the Chromium framework>
+    host_page.py <output folder> <folder with vimp-nui-host.app>
 """
 import json, os, pathlib, re, select, signal, socket, struct, subprocess, sys, time
 
@@ -52,8 +52,7 @@ class Run:
         self.before = set(ps())
         self.log = (self.dir / 'host.log').open('wb')
         env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
-        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir),
-                   VIMP_NUI_CHROMIUM=str(build / 'Chromium Embedded Framework.framework'))
+        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir))
         t = time.time()
         self.proc = subprocess.Popen([build / 'vimp-nui-host.app/Contents/MacOS/vimp-nui-host'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         assert select.select([self.proc.stdout], [], [], 40)[0], 'the host did not start'

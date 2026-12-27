@@ -6,11 +6,11 @@ struct ChromiumTests {
     static func check(_ ok: Bool, _ what: String) {
         if !ok { FileHandle.standardError.write(Data("FAIL: \(what)\n".utf8)); exit(1) }
     }
-    static func rejects(_ reason: ClientUpdater.Failure, _ what: String, _ action: () async throws -> Void) async {
+    @MainActor static func rejects(_ reason: ClientUpdater.Failure, _ what: String, _ action: () async throws -> Void) async {
         do { try await action(); check(false, what) } catch { check(error as? ClientUpdater.Failure == reason, "\(what): \(error)") }
     }
 
-    static func main() async throws {
+    @MainActor static func main() async throws {
         let sum = String(repeating: "AB", count: 32)
         let text = "version=158.0.7\r\nasset=VI-MP-chromium-158.0.7-macos-arm64.zip\nsize=12\nsha256=\(sum)\n"
         let wanted = Chromium.Wanted(text)
@@ -48,7 +48,7 @@ struct ChromiumTests {
                 check(url.absoluteString == "https://github.com/VI-MP/VI-MP/releases/download/v0.4.0-beta.4/c%2B\(version).zip", "the address: \(url)")
                 check(limit == size, "the limit is the listed size")
                 progress(limit / 2)
-                try fm.copyItem(at: source ?? zip, to: to)
+                try FileManager.default.copyItem(at: source ?? zip, to: to)
                 progress(limit)
             }) else { fatalError("no Chromium") }
             return c
@@ -56,7 +56,7 @@ struct ChromiumTests {
         let bad = try chromium(sha256: sum)
         check(bad.installed == nil, "nothing is there at first")
         await rejects(.hashMismatch, "another file's hash") { try await bad.install { _ in } }
-        check(bad.installed == nil && (try fm.contentsOfDirectory(atPath: root.path)).isEmpty, "a refused download leaves nothing")
+        check(try fm.contentsOfDirectory(atPath: root.path).isEmpty && bad.installed == nil, "a refused download leaves nothing")
 
         try fm.createDirectory(at: root.appendingPathComponent(Scratch.prefix + "left"), withIntermediateDirectories: true)
         let good = try chromium(sha256: real)
@@ -66,6 +66,20 @@ struct ChromiumTests {
         check(try fm.contentsOfDirectory(atPath: root.path) == ["158.0.7"], "no leftovers")
         let again = try chromium(sha256: real, from: dir.appendingPathComponent("not there"))
         try await again.install { _ in }  // nothing to download: the missing source is never read
+
+        let program = package.appendingPathComponent("vimp-nui-host.app/Contents/MacOS/vimp-nui-host")
+        for folder in [program.deletingLastPathComponent(), package.appendingPathComponent("vimp-nui-host.app/Contents/Frameworks/Helper.app")] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data("one".utf8).write(to: program)
+        let whole = try good.host(in: package)
+        for part in ["MacOS/vimp-nui-host", "Frameworks/Helper.app", "Frameworks/\(Chromium.framework)/Resources/icudtl.dat"] {
+            check(fm.fileExists(atPath: whole.appendingPathComponent("Contents/" + part).path), "the host has \(part)")
+        }
+        check(try good.host(in: package) == whole, "made once")
+        try Data("two".utf8).write(to: program)
+        let other = try good.host(in: package)
+        check(other != whole && !fm.fileExists(atPath: whole.path) && good.installed != nil, "another host replaces it")
 
         let newer = try chromium(version: "159.0.1", sha256: real)
         check(newer.installed == nil, "another version asks for its own")

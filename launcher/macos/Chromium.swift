@@ -70,6 +70,32 @@ actor Chromium {
         return Self.complete(framework) ? framework : nil
     }
 
+    /// The page host of `package` with this Chromium in it. Chromium's sandbox only lets its processes read inside the
+    /// program they belong to, so the framework cannot stay outside; the host was signed with it (nui/build-host.sh).
+    /// Made once for each host. On the Mac's own file system the copies share their bytes with the originals.
+    nonisolated func host(in package: URL) throws -> URL {
+        guard let framework = installed else { throw ClientUpdater.Failure.unsafeStorage }
+        let fm = FileManager.default
+        let source = package.appendingPathComponent("vimp-nui-host.app", isDirectory: true)
+        // The program's signature covers everything else in its bundle.
+        let sum = try Digest.file(source.appendingPathComponent("Contents/MacOS/vimp-nui-host"), limit: 64 * 1024 * 1024)
+        let home = root.appendingPathComponent(wanted.version, isDirectory: true)
+        let place = home.appendingPathComponent("host-" + sum.prefix(16), isDirectory: true)
+        let app = place.appendingPathComponent("vimp-nui-host.app", isDirectory: true)
+        let inside = "Contents/Frameworks/" + Self.framework
+        if Self.complete(app.appendingPathComponent(inside)) { return app }
+        for old in try fm.contentsOfDirectory(atPath: home.path) where old != Self.framework {
+            try fm.removeItem(at: home.appendingPathComponent(old))  // of another VI:MP, or half made
+        }
+        let staging = try Scratch.make(in: home)
+        defer { try? fm.removeItem(at: staging) }
+        let copy = staging.appendingPathComponent("vimp-nui-host.app", isDirectory: true)
+        try fm.copyItem(at: source, to: copy)
+        try fm.copyItem(at: framework, to: copy.appendingPathComponent(inside))
+        try fm.moveItem(at: staging, to: place)
+        return app
+    }
+
     /// Downloads, checks and puts in place. `progress` gets the bytes that are here so far.
     @discardableResult
     func install(progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {

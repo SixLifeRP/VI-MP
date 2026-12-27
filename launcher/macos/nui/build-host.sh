@@ -1,6 +1,7 @@
 #!/bin/sh
-# Build the native page host, vimp-nui-host.app, and beside it the Chromium framework it runs with. The app carries the
-# host only; the framework goes in a zip of its own that the launcher downloads (tools/package-macos-launcher.sh).
+# Build the native page host, vimp-nui-host.app, whole: with Chromium's framework inside, which its sandbox requires,
+# and signed with it. VI-MP.app carries it without the framework; that goes in a zip of its own, and the launcher puts
+# the two together again (tools/package-macos-launcher.sh, ../Chromium.swift).
 # Needs Apple's command line tools and the CEF SDK (fetch-cef.sh). Downloads nothing.
 # VIMP_MACOS_SIGN_IDENTITY: a Developer ID to sign with; ad hoc without it.
 set -eu
@@ -97,11 +98,8 @@ for role in "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)"; do
         *) sign "$helper" ;;
     esac
 done
-sign "$app"
-codesign --verify --deep --strict "$app"
-
 # A versioned framework, as CEF's own CMake macro makes it: codesign refuses the flat one of the SDK.
-to="$work/$framework"
+to="$app/Contents/Frameworks/$framework"
 mkdir -p "$to/Versions"
 ditto "$sdk/Release/$framework" "$to/Versions/A"
 cp "$sdk/LICENSE.txt" "$to/Versions/A/Resources/CEF-LICENSE.txt"
@@ -110,12 +108,11 @@ ln -s A "$to/Versions/Current"
 for item in "Chromium Embedded Framework" Libraries Resources; do ln -s "Versions/Current/$item" "$to/$item"; done
 find "$to/Versions/A/Libraries" -type f -name '*.dylib' | while IFS= read -r library; do sign "$library"; done
 sign "$to"
-codesign --verify --strict "$to"
+sign "$app"
+codesign --verify --deep --strict "$app"
 
-for item in "$name.app" "$framework"; do
-    rm -rf "${out:?}/$item"
-    mv "$work/$item" "$out/$item"
-done
+rm -rf "${out:?}/$name.app"
+mv "$app" "$out/$name.app"
 # The version the launcher knows it by: CEF's own three numbers, as on Windows.
 sed 's/+.*//' "$sdk/vimp-cef-version.txt" > "$out/cef-version.txt"
 printf 'Built %s\n' "$out"

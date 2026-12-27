@@ -2,7 +2,8 @@
 //
 // On Windows the game starts a page window of its own, which does not run under Wine. This program is the page
 // window for a Mac: one Chromium (CEF) page per resource, in a transparent window that lies over the game and lets
-// the mouse through. Chromium itself is not part of the app: the launcher downloads it (../../Chromium.swift).
+// the mouse through. VI-MP.app carries this program without Chromium's framework: the launcher
+// downloads that and puts it in (../../Chromium.swift).
 //
 //   game (Wine)  --starts-->  vimp-nui-mac.exe (Wine)  --local socket-->  this program
 //   game (Wine)  <------------- the page protocol, local socket ------------------+
@@ -954,8 +955,8 @@ guard listener >= 0, withSockaddr(&bound, { bind(listener, $0, $1) }) == 0, list
     exit(3)
 }
 
-guard let chromium = environment["VIMP_NUI_CHROMIUM"], chromium.hasPrefix("/"), VimpCefStart(chromium) else {
-    FileHandle.standardError.write(Data("vimp-nui-host: Chromium did not start. VIMP_NUI_CHROMIUM names its framework, which the launcher downloads.\n".utf8))
+guard VimpCefStart() else {
+    FileHandle.standardError.write(Data("vimp-nui-host: Chromium did not start. The launcher puts its framework into this program.\n".utf8))
     exit(4)
 }
 let app = NSApplication.shared

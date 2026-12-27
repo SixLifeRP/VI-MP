@@ -487,7 +487,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         guard !clientLoading, !clientUpdating else { return tell("info", "mac.update_wait") }
         guard supportsPlayArchitecture else { return tell("bad", "mac.play_unavailable") }
         guard let nuiDirectory else { return tell("bad", "mac.browse_only") }
-        guard let framework = chromium?.installed else {
+        guard let chromium, chromium.installed != nil else {
             getChromium()
             return tell("info", "mac.chromium_needed")
         }
@@ -539,7 +539,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                 guard playPreparation == token else { return }
                 errorKey = "mac.play_nui_failed"
                 host = try await Task.detached {
-                    try MacNUIHost.start(directory: nuiDirectory, chromium: framework,
+                    try MacNUIHost.start(directory: nuiDirectory, host: chromium.host(in: nuiDirectory),
                                          modsDirectory: folder.appendingPathComponent("mods", isDirectory: true),
                                          program: MacPlay.sessionProgram(folder),
                                          logURL: folder.appendingPathComponent("nui-host.log"))

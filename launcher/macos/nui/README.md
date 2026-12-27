@@ -20,7 +20,7 @@ game (Wine) ◀──────────── page protocol, local socket 
 | `host/helper.mm` | Chromium's other processes (renderer, GPU, network). |
 | `host/page.js` | Put into every page: `GetParentResourceName`, callbacks through `fetch`/`XMLHttpRequest`, errors to the client log. |
 | `fetch-cef.sh` | Downloads the official CEF build, pinned by version and SHA-256 (141 MB). The version is the one of Windows (`experiments/nui-cef/cef-pinned.cmake`): move both together. |
-| `build.sh`, `build-host.sh` | Build both halves and the Chromium framework into `build/`. They download nothing. |
+| `build.sh`, `build-host.sh` | Build both halves into `build/`. They download nothing. |
 
 Chromium is the only engine: there is no WebKit to fall back to.
 
@@ -36,16 +36,18 @@ macOS 13. What comes out:
 
 | Output | Where it goes |
 | --- | --- |
-| `vimp-nui-host.app` | Inside VI:MP.app, `Contents/Resources/nui/`. It carries no Chromium. |
-| `vimp-nui-mac.exe` | The same folder. |
-| `Chromium Embedded Framework.framework` | 350 MB, so not in the app: `tools/package-macos-launcher.sh` puts it in `VI-MP-chromium-<version>-macos-arm64.zip` and writes the zip's name, size and SHA-256 into `nui/chromium.txt`. |
+| `vimp-nui-host.app` | The host, whole, with Chromium's framework (350 MB) inside. `tools/package-macos-launcher.sh` takes the framework out: the rest goes inside VI:MP.app, in `Contents/Resources/nui/`, and the framework into `VI-MP-chromium-<version>-macos-arm64.zip`. It writes the zip's name, size and SHA-256 into `nui/chromium.txt`. |
+| `vimp-nui-mac.exe` | `Contents/Resources/nui/`. |
 | `cef-version.txt` | For the packager. |
 
 The launcher downloads that zip from its own version's release the first time it opens (`../Chromium.swift`) and keeps
 it in `~/Library/Application Support/VI-MP/Chromium/<version>/`. Another VI:MP with the same Chromium downloads nothing.
 **A build whose version has no release with that zip cannot download it**: unpack the zip into that folder by hand.
 
-The host gets the framework's folder in `VIMP_NUI_CHROMIUM` and does not start without it.
+At Play the launcher puts a copy of the host and the framework together in that folder, once for each host. Chromium's
+sandbox only lets its processes read inside the program they belong to, so the framework cannot stay outside. The host
+is signed with the framework in it: put together, its signature is whole; alone in VI:MP.app it is not, and Apple's
+notary service has not been asked what it thinks of that.
 
 VI:MP.app starts the packaged host itself, verifies the loopback readiness line and keeps its standard
 input open until the game exits. It launches the Wine game with the matching session token and helper.

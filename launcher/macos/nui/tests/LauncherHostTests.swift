@@ -10,7 +10,7 @@ struct LauncherHostTests {
     static func main() throws {
         let dir = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let hostPackage = dir.appendingPathComponent("nui", isDirectory: true)
-        let chromium = hostPackage.appendingPathComponent("Chromium Embedded Framework.framework", isDirectory: true)
+        let whole = hostPackage.appendingPathComponent("vimp-nui-host.app", isDirectory: true)
         let session = dir.appendingPathComponent("test session", isDirectory: true)
         let mods = session.appendingPathComponent("mods", isDirectory: true)
         let program = session.appendingPathComponent("client/vimp.exe")
@@ -36,15 +36,15 @@ struct LauncherHostTests {
 
         try fm.createDirectory(at: mods, withIntermediateDirectories: true)
         expect(.missingPackage, "missing packaged helper is reported") {
-            try MacNUIHost.start(directory: dir.appendingPathComponent("missing"), chromium: chromium, modsDirectory: mods, program: program, logURL: notes)
+            try MacNUIHost.start(directory: dir.appendingPathComponent("missing"), host: whole, modsDirectory: mods, program: program, logURL: notes)
         }
         expect(.missingClient, "missing VI:MP client is reported") {
-            try MacNUIHost.start(directory: hostPackage, chromium: chromium, modsDirectory: mods, program: program, logURL: notes)
+            try MacNUIHost.start(directory: hostPackage, host: whole, modsDirectory: mods, program: program, logURL: notes)
         }
         try fm.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
         for file in [program, mods.appendingPathComponent("vimp.asi")] { try Data().write(to: file) }
 
-        let host = try MacNUIHost.start(directory: hostPackage, chromium: chromium, modsDirectory: mods, program: program, logURL: notes)
+        let host = try MacNUIHost.start(directory: hostPackage, host: whole, modsDirectory: mods, program: program, logURL: notes)
         defer { host.stop() }
         check(host.isRunning, "launcher started the actual native host")
         let marker = mods.appendingPathComponent("vimp-nui-frame-trial.txt")
@@ -72,13 +72,8 @@ struct LauncherHostTests {
         let original = try Data(contentsOf: notes)
         check(!String(decoding: original, as: UTF8.self).contains(token), "session token is not in the host log")
 
-        let silent = session.appendingPathComponent("no-chromium.log")
-        expect(.readiness, "a host without its Chromium does not start") {
-            try MacNUIHost.start(directory: hostPackage, chromium: dir.appendingPathComponent("no chromium"), modsDirectory: mods, program: program, logURL: silent)
-        }
-
         expect(.log, "existing log is not overwritten") {
-            try MacNUIHost.start(directory: hostPackage, chromium: chromium, modsDirectory: mods, program: program, logURL: notes)
+            try MacNUIHost.start(directory: hostPackage, host: whole, modsDirectory: mods, program: program, logURL: notes)
         }
         host.stop()
         host.stop()
@@ -98,12 +93,12 @@ struct LauncherHostTests {
         }
         try replaceHost("printf 'PORT 0\\n'; exit 0")
         expect(.readiness, "invalid startup port is rejected") {
-            try MacNUIHost.start(directory: invalid, chromium: chromium, modsDirectory: mods, program: program, logURL: session.appendingPathComponent("bad.log"))
+            try MacNUIHost.start(directory: invalid, host: invalid.appendingPathComponent("vimp-nui-host.app"), modsDirectory: mods, program: program, logURL: session.appendingPathComponent("bad.log"))
         }
         try replaceHost("printf 'PORT '; exec /bin/sleep 20")
         let before = ProcessInfo.processInfo.systemUptime
         expect(.readiness, "half-written startup line times out") {
-            try MacNUIHost.start(directory: invalid, chromium: chromium, modsDirectory: mods, program: program,
+            try MacNUIHost.start(directory: invalid, host: invalid.appendingPathComponent("vimp-nui-host.app"), modsDirectory: mods, program: program,
                                  logURL: session.appendingPathComponent("timeout.log"), timeout: 0.2)
         }
         check(ProcessInfo.processInfo.systemUptime - before < 3, "timed-out helper does not wait for a full line")

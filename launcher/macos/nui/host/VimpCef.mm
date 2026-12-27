@@ -582,8 +582,9 @@ static CefMouseEvent at(int x, int y, uint32_t flags) {
 }
 @end
 
-BOOL VimpCefStart(NSString* framework) {
-    if (!cef_load_library(utf8([framework stringByAppendingPathComponent:@"Chromium Embedded Framework"]).c_str())) return NO;
+BOOL VimpCefStart(void) {
+    static CefScopedLibraryLoader library;
+    if (!library.LoadInMain()) return NO;
     [VimpCefApplication sharedApplication];
     usePixels = !metal();
     // Chromium keeps a lock and little else here; pages themselves stay in memory. It goes with the program.
@@ -597,7 +598,6 @@ BOOL VimpCefStart(NSString* framework) {
     settings.windowless_rendering_enabled = true;
     settings.disable_signal_handlers = true;  // the host has its own (SIGTERM, SIGUSR1)
     settings.log_severity = LOGSEVERITY_WARNING;
-    CefString(&settings.framework_dir_path) = utf8(framework);  // the helpers get it on their command line
     CefString(&settings.root_cache_path) = utf8(scratch);
     CefString(&settings.log_file) = utf8([scratch stringByAppendingPathComponent:@"chromium.log"]);
     static char name[] = "vimp-nui-host";

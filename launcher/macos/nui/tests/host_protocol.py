@@ -17,7 +17,6 @@ test = pathlib.Path(sys.argv[2])
 token = 'ab' * 32
 log = (test/'host.stderr').open('wb')
 env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
-env['VIMP_NUI_CHROMIUM'] = str((build/'Chromium Embedded Framework.framework').resolve())
 env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(test))
 proc = subprocess.Popen([str(build/'vimp-nui-host.app/Contents/MacOS/vimp-nui-host')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
 count=0

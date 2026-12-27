@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the native page host, its Chromium framework and the Wine helper. Uses installed tools and the CEF SDK that
+# Build the native page host with its Chromium and the Wine helper. Uses installed tools and the CEF SDK that
 # fetch-cef.sh has downloaded; downloads nothing itself.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

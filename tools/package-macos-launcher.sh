@@ -32,7 +32,7 @@ if [[ "$nui_mode" != 0 && -n "$external_nui" ]]; then
     exit 1
   fi
   for part in vimp-nui-host.app/Contents/MacOS/vimp-nui-host vimp-nui-mac.exe cef-version.txt \
-      "$framework/Versions/A/Chromium Embedded Framework"; do
+      "vimp-nui-host.app/Contents/Frameworks/$framework/Versions/A/Chromium Embedded Framework"; do
     if [[ ! -s "$external_nui/$part" || ! -f "$external_nui/$part" || -L "$external_nui/$part" ]]; then
       echo "The supplied native NUI directory lacks a regular, nonempty $part file." >&2
       exit 1
@@ -170,18 +170,16 @@ if [[ "$build_nui" == 1 ]]; then
   mkdir -p "$nui"
   ditto "$external_nui/vimp-nui-host.app" "$nui/vimp-nui-host.app"
   cp "$external_nui/vimp-nui-mac.exe" "$nui/vimp-nui-mac.exe"
-  # Chromium goes in a zip of its own, which the launcher downloads: the app only says which one (Chromium.swift).
-  # Its times are fixed, so that a release built again gets the same zip.
+  # Chromium goes in a zip of its own, which the launcher downloads and puts back into the host (Chromium.swift): the
+  # app only says which one. Its times are fixed, so that a release built again gets the same zip.
   chromium_version=$(cat "$external_nui/cef-version.txt")
   [[ "$chromium_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Odd Chromium version: $chromium_version" >&2; exit 1; }
   chromium_zip="VI-MP-chromium-$chromium_version-macos-arm64.zip"
-  mkdir "$tmp/chromium" "$tmp/chromium-check"
-  ditto "$external_nui/$framework" "$tmp/chromium/$framework"
+  mkdir "$tmp/chromium"
+  mv "$nui/vimp-nui-host.app/Contents/Frameworks/$framework" "$tmp/chromium/$framework"
   TZ=UTC find "$tmp/chromium" -exec touch -h -t 202001010000 {} +
   (cd "$tmp/chromium" && find "$framework" -print | LC_ALL=C sort | env -u ZIP -u ZIPOPT TZ=UTC zip -X -q -y -9 "$tmp/$chromium_zip" -@)
-  ditto -x -k "$tmp/$chromium_zip" "$tmp/chromium-check"
-  codesign --verify --strict "$tmp/chromium-check/$framework"
-  rm -rf "$tmp/chromium" "$tmp/chromium-check"
+  rm -rf "$tmp/chromium"
   printf 'version=%s\nasset=%s\nsize=%s\nsha256=%s\n' "$chromium_version" "$chromium_zip" \
     "$(stat -f %z "$tmp/$chromium_zip")" "$(file_sha256 "$tmp/$chromium_zip")" > "$nui/chromium.txt"
 else
@@ -202,7 +200,13 @@ verify_nui() {
   [[ -s "$path/vimp-nui-host.app/Contents/Resources/page.js" && -s "$path/chromium.txt" ]] || {
     echo "Native NUI lacks page.js or chromium.txt." >&2; return 1;
   }
-  codesign --verify --deep --strict "$path/vimp-nui-host.app"
+  # Whole again, as the launcher makes it, the host must be what was signed.
+  rm -rf "$tmp/whole"
+  mkdir "$tmp/whole"
+  ditto "$path/vimp-nui-host.app" "$tmp/whole/vimp-nui-host.app"
+  ditto -x -k "$tmp/$chromium_zip" "$tmp/whole/vimp-nui-host.app/Contents/Frameworks"
+  codesign --verify --deep --strict "$tmp/whole/vimp-nui-host.app"
+  rm -rf "$tmp/whole"
 }
 
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE.txt"

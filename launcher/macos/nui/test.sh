@@ -14,7 +14,6 @@ work=$(mktemp -d "$scratch/vimp-nui-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/nui" "$work/probe"
 ditto "$built/vimp-nui-host.app" "$work/nui/vimp-nui-host.app"
-ditto "$built/Chromium Embedded Framework.framework" "$work/nui/Chromium Embedded Framework.framework"
 # The launch configuration test validates the shim path but never starts the Windows executable.
 : > "$work/nui/vimp-nui-mac.exe"
 xcrun swiftc -O -swift-version 5 "$here/../NUIConfig.swift" "$here/tests/LauncherHostTests.swift" -o "$work/launcher-host-tests"
