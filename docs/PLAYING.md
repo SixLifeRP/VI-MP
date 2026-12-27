@@ -1,7 +1,7 @@
 # Playing VI:MP
 
 How to install VI:MP, join a server and keep it up to date. For hosting a server see [HOSTING.md](HOSTING.md); for
-what VI:MP does on your PC see [SECURITY.md](SECURITY.md).
+what VI:MP does on your PC see [SECURITY.md](SECURITY.md). On a Mac, start with [MACOS-INSTALL.md](MACOS-INSTALL.md).
 
 - [What you need](#what-you-need)
 - [Install](#install)

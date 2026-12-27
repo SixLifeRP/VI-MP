@@ -1,7 +1,7 @@
 # macOS launcher preview
 
 The macOS app targets macOS 13 or later, with one universal build for Apple silicon and Intel.
-See [the test installation guide](MACOS-INSTALL.md) before opening an ad-hoc preview.
+To play, or to build the app step by step, start with [Play VI:MP on a Mac](MACOS-INSTALL.md).
 WKWebView renders the same launcher HTML, CSS, JavaScript, fonts and translations as the Windows
 WebView2 shell. The app does not use the design page's sample servers. It gets the public server
 list from the real masterlist and marks the advertised counts separately from a live probe.
@@ -105,7 +105,7 @@ and no production stability claim.
 
 ## Build and test
 
-The default build is a native, browse-only preview on a Mac with Xcode:
+On a Mac with Xcode or Apple's Command Line Tools:
 
     bash tools/package-macos-launcher.sh dist
 

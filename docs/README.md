@@ -4,7 +4,7 @@ Start with the row that describes you. Every document is listed once, under the 
 
 | I want to... | Start here |
 |---|---|
-| Play on a server | [PLAYING.md](PLAYING.md) |
+| Play on a server | [PLAYING.md](PLAYING.md), or [MACOS-INSTALL.md](MACOS-INSTALL.md) on a Mac |
 | Host a server | [HOSTING.md](HOSTING.md) |
 | Write a resource (scripts) for a server | [RESOURCES.md](RESOURCES.md) |
 | Change VI:MP itself | [../CONTRIBUTING.md](../CONTRIBUTING.md), then [BUILDING.md](BUILDING.md) |
@@ -16,7 +16,7 @@ Start with the row that describes you. Every document is listed once, under the 
 | Document | About |
 |---|---|
 | [PLAYING.md](PLAYING.md) | Install, join a server, keys, Stable and Beta, the `vimp` command line |
-| [MACOS-INSTALL.md](MACOS-INSTALL.md) | Install and verify a staged macOS development preview |
+| [MACOS-INSTALL.md](MACOS-INSTALL.md) | Play on a Mac: download the app or build it yourself, step by step |
 | [RUNTIMES.md](RUNTIMES.md) | The game layers ("builds") VI:MP runs under: larp, VIctory, Darner and their forks |
 | [SECURITY.md](SECURITY.md) | What VI:MP does on your PC, antivirus warnings, checking a download, reporting a vulnerability |
 | [VOICE.md](VOICE.md) | Voice chat |
