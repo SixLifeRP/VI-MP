@@ -917,6 +917,7 @@ bool duiTexture(uint32_t id, uint32_t& tw, uint32_t& th, uint32_t perSecond, std
         tw = d.tw;
         th = d.th;
         ok = true;
+        pagetex::renew(slot);  // on another object: the one before may be deleted, and its texture with it
     } else {
         why = "it is too small for a texture of its own";
         for (int n = 0; n < duisurf::kSizes && !ok; ++n) {

@@ -75,6 +75,9 @@ void setRate(uint32_t perSecond);
 // The texture is forgotten here: the script frees it after this. Our reference goes some seconds later, when the GPU
 // is done with every copy.
 void clear(int slot);
+// The slot goes on, but the texture it knows is forgotten: the next one rendered is kept instead. For a slot that is put
+// on another object, whose texture has the same size.
+void renew(int slot);
 void clear();  // every slot of the pages
 // Paused: the rectangle is drawn over the screen again and no new picture goes into the texture, which stays known,
 // so resuming needs no new render of it. For a screen that is always on (a television) while another page of the

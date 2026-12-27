@@ -247,7 +247,20 @@ void letGo(Gpu& g, DXGI_FORMAT f, bool enhanced, const Say& say) {
     tick.frame(1, 1);
     expect(pagetex::copies(pagetex::kSlots) == before, say("no copy into a texture the game let go of"));
     expect(pagetex::info().find("let go soon 1") != std::string::npos, say("it waits for the GPU"));
+    // Put on another object with a texture of the same size: the one before is not written to, though it is alive.
+    Screen first(g, f, enhanced, w, h);
+    first.frame(1, 1);
+    const uint32_t kept = pagetex::copies(pagetex::kSlots);
+    expect(kept > before, say("a new texture of that size is kept"));
+    pagetex::renew(pagetex::kSlots);
+    Sleep(600);
+    show();
+    tick.frame(1, 1);
+    expect(pagetex::copies(pagetex::kSlots) == kept, say("put on another object: no copy into the texture before"));
+    first.frame(1, 1);
+    expect(pagetex::copies(pagetex::kSlots) > kept, say("and one that is rendered gets it"));
     pagetex::clear(pagetex::kSlots);
+    first.close();
     Sleep(3100);
     tick.frame(1, 1);
     expect(pagetex::info().find("let go soon 0") != std::string::npos, say("and is let go of after that, also with every slot off"));

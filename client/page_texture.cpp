@@ -907,6 +907,10 @@ void clear(int slot) {
     forget(*sl);  // the script frees its texture after this
     event("%s off, %u copies", nameOf(*sl).c_str(), sl->copies.load(std::memory_order_relaxed));
 }
+void renew(int slot) {
+    Slot* sl = slotAt(slot);
+    if (sl && sl->on.load(std::memory_order_acquire) && forget(*sl)) event("%s forgotten: put on another object", nameOf(*sl).c_str());
+}
 void clear() {
     for (int i = 0; i < kSlots; ++i) clear(i);
 }
