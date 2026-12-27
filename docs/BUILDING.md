@@ -88,6 +88,7 @@ cargo test --release
   client's protocol code against that server, with 30 % of the datagrams lost each way.
 - **The page of `presentCard`'s forms**: `node --test tools/test-joincard-page.mjs` opens `client/joincard.html` in a
   headless Chrome and fills in a card.
+- **The pages of the interface** (chat, player list, HUD): `node --test tools/test-interface-pages.mjs`, the same way.
 - A pull request runs `.github/workflows/test.yml`: the Linux tests above, `tools/test-client.sh` with the server,
   and the launcher's tests on Windows
   (`cargo test -p vimp`, how it finds each layer). The release workflow runs `cargo test` on Windows before it
