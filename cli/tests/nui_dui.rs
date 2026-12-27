@@ -193,6 +193,9 @@ fn a_dui_has_its_page_messages_callbacks_and_mouse() {
 
     h.send(TO_DUI_URL, &["1", "file:///C:/Windows/win.ini"]);
     assert_eq!(h.next(FROM_DUI_FAILED)[0], "1");
+    // Drawn first: Chromium gives a frame in a process of its own its size a moment after its script has begun (0x0 until then).
+    h.send(TO_DUI_MESSAGE, &["1", r#"{"drawn":1}"#]);
+    assert_eq!(said(&mut h).0, "drawn");
     h.send(TO_DUI_MESSAGE, &["1", r#"{"size":1}"#]);
     assert_eq!(said(&mut h).0, "400x300"); // the page is still there
 }
