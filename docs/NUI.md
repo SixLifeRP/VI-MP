@@ -280,10 +280,10 @@ end)
   `ui_page` needed: `GetParentResourceName`, `fetch` callbacks and messages work as in any resource page. Any other
   `http:` or `https:` address, and `data:` or `about:blank`, opens as in a browser, with messages but no callbacks.
   `file:` and the rest are refused.
-- **The picture.** The page always has the size that was asked for. One larger than the player's monitors is drawn
-  smaller and scaled up, so keep to 1920x1080 or less for sharp text. `SetVimpDuiOnEntity` leaves a
+- **The picture.** The page always has the size that was asked for. Each picture is copied
+  whole, so keep to 1920x1080 or less. `SetVimpDuiOnEntity` leaves a
   few pixels out at the edges, so that the texture has a size no other has.
-- **Limits.** 8 DUIs at once, for all the resources together: each is a browser window of its own, off the screen. The
+- **Limits.** 8 DUIs at once, for all the resources together: each is a browser of its own. The
   picture is opaque, over black. Sound plays at the same volume wherever the object is. There is no keyboard (nor in
   FiveM). Pop-ups, links that open a window, downloads, dialogs and permissions (microphone, camera, location, screen)
   are refused. The model must have a screen the game can draw on.
@@ -304,12 +304,14 @@ A FiveM script therefore keeps its `CreateDui`, messages and mouse, and changes 
 
 ### How it works
 
-The helper (`cli/src/dui.rs`) opens each DUI as a WebView2 window of its own, off every monitor, and captures it as
-the [in-game mode](#in-game-mode-always-on) does. A thread of `vimp.dll` (`client/dui_surface.cpp`) takes each new
+The helper (`cli/src/dui.rs`) opens each DUI as a browser of its own in the same Chromium (CEF) as the resource pages, with
+no window: Chromium hands over the pixels of each new picture, 60 a second at most, at the size asked for. A build by hand
+without CEF opens a WebView2 window for each, off every monitor, and captures it. A thread of `vimp.dll` (`client/dui_surface.cpp`) takes each new
 picture, and `client/page_texture.cpp` copies it into the game's textures of that size, as for `SetVimpPageTexture`.
-The mouse goes to the page through the browser's own protocol, so it needs no focus.
-`cli/tests/nui_dui.rs` tests the pages, `client/page_texture_test.cpp` the copy into textures, and `dui_test
-<vimp.exe>` the pictures in between: run it by hand on a PC, because GitHub's machines cannot capture a window.
+The mouse goes straight to the browser, so it needs no focus. A DUI whose page process ends is closed, and `vimp.log`
+says so.
+`cli/tests/nui_dui.rs` tests the pages, and with CEF their pictures too; `client/page_texture_test.cpp` the copy into
+textures; and `dui_test <vimp.exe>`, by hand on a PC, all of it together.
 
 ## The server's loading screen
 

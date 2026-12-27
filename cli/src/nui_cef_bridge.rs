@@ -10,7 +10,8 @@ use std::rc::Rc;
 use std::slice;
 use std::sync::Arc;
 
-const ABI_VERSION: u32 = 2; // V2: shared textures and media (OptionsV1 grew at the end), the request's headers
+// V2: shared textures and media (OptionsV1 grew at the end), the request's headers. V3: the kinds of page, load and eval.
+const ABI_VERSION: u32 = 3;
 const MAX_JSON: usize = 8 * 1024 * 1024;
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 const MAX_FRAME: usize = 256 * 1024 * 1024;
@@ -46,6 +47,10 @@ struct OptionsV1 {
     shared_texture: c_int,
     accelerated: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, c_int, c_int, c_int, c_int, c_int, c_int),
     media: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, u32, MediaAnswerFn, *mut c_void),
+    kind: c_int,
+    first_url: *const c_char,
+    script: *const c_char,
+    navigate: unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int,
 }
 
 /// Mirrors VimpCefInputV1. Use CEF's modifier flags, not the game's input bitset.
@@ -67,6 +72,7 @@ type Resize = unsafe extern "C" fn(*mut Opaque, c_int, c_int, f32) -> c_int;
 type Flag = unsafe extern "C" fn(*mut Opaque, c_int) -> c_int;
 type SendInput = unsafe extern "C" fn(*mut Opaque, *const Input) -> c_int;
 type Number = unsafe extern "C" fn(*mut Opaque, u32) -> c_int;
+type Text = unsafe extern "C" fn(*mut Opaque, *const c_char) -> c_int;
 type Command = unsafe extern "C" fn(*mut Opaque) -> c_int;
 
 #[repr(C)]
@@ -82,6 +88,8 @@ pub(crate) struct ApiV1 {
     devtools: Option<Command>,
     close: Option<Command>,
     game: Option<Number>,
+    load: Option<Text>,
+    eval: Option<PostJson>,
 }
 
 /// Checked, non-null API copied from the bootstrap's function table.
@@ -97,6 +105,8 @@ pub(crate) struct Api {
     devtools: Command,
     close: Command,
     game: Number,
+    load: Text,
+    eval: PostJson,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -124,12 +134,26 @@ impl Api {
             devtools: v1.devtools.ok_or("CEF API missing devtools")?,
             close: v1.close.ok_or("CEF API missing close")?,
             game: v1.game.ok_or("CEF API missing game")?,
+            load: v1.load.ok_or("CEF API missing load")?,
+            eval: v1.eval.ok_or("CEF API missing eval")?,
             _thread: PhantomData,
         })
     }
 }
 
+/// VimpCefKind: what a browser shows, which says whose page has the bridge and where it may go.
+pub(crate) enum Kind {
+    /// The resources' pages over the game.
+    Pages,
+    /// One page in the world (`CreateDui`), at this address first: our root page or another.
+    Dui(String),
+    /// The launcher's own page in the game, with this script before its own (launcher_page.rs, only in the CEF helper).
+    #[allow(dead_code)]
+    Launcher(String),
+}
+
 pub(crate) struct Options {
+    pub kind: Kind,
     pub parent_hwnd: isize,
     pub width_dip: i32,
     pub height_dip: i32,
@@ -227,7 +251,7 @@ impl Response {
     }
 }
 
-type Paint = Box<dyn Fn(&[u8], u32, u32) + Send + Sync>;
+pub(crate) type Paint = Box<dyn Fn(&[u8], u32, u32) + Send + Sync>;
 /// A texture Chromium lends for the call (crate::nui_surface::Lent).
 pub(crate) type Accelerated = Box<dyn Fn(&crate::nui_surface::Lent) + Send + Sync>;
 /// Answers now, or takes the `Later` to answer when it can (then what it returns is not used).
@@ -237,6 +261,8 @@ pub(crate) type Media = Box<dyn Fn(&str, &str, u32, MediaAnswer) + Send + Sync>;
 type Message = Box<dyn Fn(&str) + Send + Sync>;
 type State = Box<dyn Fn(i32) + Send + Sync>;
 type Log = Box<dyn Fn(i32, &str) + Send + Sync>;
+/// Whether a DUI's top page may go to this address.
+type Navigate = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// UI/IO callbacks may run concurrently. Enqueue notifications; do not block waiting
 /// for the helper UI, or make the engine re-enter its Rust Host from one of these closures.
@@ -245,6 +271,8 @@ pub(crate) struct Callbacks {
     pub accelerated: Option<Accelerated>,
     pub request: Resolve,
     pub media: Option<Media>,
+    /// None: nowhere but its root page.
+    pub navigate: Option<Navigate>,
     pub message: Message,
     pub state: State,
     pub log: Log,
@@ -272,7 +300,14 @@ impl Host {
             return Err("invalid CEF browser viewport or frame rate");
         }
         let mut callbacks = Box::new(callbacks);
-        let opts = OptionsV1 {
+        let c_text = |s: String| CString::new(s).map_err(|_| "a CEF browser's text has a NUL");
+        let (kind, first_url, script) = match opts.kind {
+            Kind::Pages => (0, None, None),
+            Kind::Dui(url) => (1, Some(c_text(url)?), None),
+            Kind::Launcher(script) => (2, None, Some(c_text(script)?)),
+        };
+        let pointer = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+        let raw_opts = OptionsV1 {
             callbacks: CallbacksV1 {
                 user: (&mut *callbacks as *mut Callbacks).cast(),
                 paint: on_paint,
@@ -290,9 +325,13 @@ impl Host {
             shared_texture: i32::from(opts.shared_texture),
             accelerated: on_accelerated,
             media: on_media,
+            kind,
+            first_url: pointer(&first_url),
+            script: pointer(&script),
+            navigate: on_navigate,
         };
-        // ABI: create copies options; null means no retained callback references.
-        let raw = NonNull::new(unsafe { (api.create)(&opts) }).ok_or("CEF browser creation failed")?;
+        // ABI: create copies options and their texts; null means no retained callback references.
+        let raw = NonNull::new(unsafe { (api.create)(&raw_opts) }).ok_or("CEF browser creation failed")?;
         Ok(Self { api, raw: Some(raw), callbacks: Some(callbacks) })
     }
 
@@ -327,6 +366,18 @@ impl Host {
     /// The game's process: DevTools' element picker works over its window.
     pub(crate) fn game(&self, pid: u32) -> bool {
         self.raw.is_some_and(|p| unsafe { (self.api.game)(p.as_ptr(), pid) > 0 })
+    }
+
+    /// The top page goes to `url`, also when the browser is still being made.
+    pub(crate) fn load(&self, url: &str) -> bool {
+        CString::new(url).is_ok_and(|url| self.raw.is_some_and(|p| unsafe { (self.api.load)(p.as_ptr(), url.as_ptr()) > 0 }))
+    }
+
+    /// Runs `script` in the top page, whichever it is.
+    pub(crate) fn eval(&self, script: &str) -> bool {
+        script.len() <= MAX_JSON && self.raw.is_some_and(|p| unsafe {
+            (self.api.eval)(p.as_ptr(), script.as_ptr().cast(), script.len()) > 0
+        })
     }
 
     /// Retains the context on error: active CEF callbacks may still be using it.
@@ -442,6 +493,14 @@ unsafe extern "C" fn on_media(
         };
         media(name, origin, wanted, token);
     }));
+}
+
+unsafe extern "C" fn on_navigate(user: *mut c_void, url: *const c_char) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Some(ctx), Some(url)) = (unsafe { (user.cast::<Callbacks>().as_ref(), text(url)) }) else { return false };
+        ctx.navigate.as_ref().is_some_and(|may| may(url))
+    }))
+    .map_or(0, c_int::from)
 }
 
 /// # Safety
@@ -564,6 +623,7 @@ mod tests {
                 None
             }),
             media: None,
+            navigate: None,
             message: Box::new(|_| {}),
             state: Box::new(|_| {}),
             log: Box::new(|_, _| {}),

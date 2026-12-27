@@ -1,9 +1,10 @@
 //! FiveM's DUI (`CreateDui`): a page with a browser of its own, drawn nowhere on the screen, whose picture vimp.dll
 //! puts in a texture of the game (client/dui_surface.h, client/page_texture.h).
 //!
-//! Each DUI is a WebView2 window like the resource pages' in in-game mode: off every monitor, never activated,
-//! captured with Windows.Graphics.Capture into shared memory (nui_surface.rs). It shares nothing with the pages over
-//! the screen but the resources' files, so it shows any size and cuts no hole in them.
+//! Each DUI is a browser of its own in the same Chromium (CEF) as the resource pages, which draws it into shared memory
+//! (nui_surface.rs) at any size and without a window. It shares nothing with the pages over the screen but the
+//! resources' files, so it cuts no hole in them. In a build by hand without CEF it is a WebView2 window like theirs in
+//! in-game mode: off every monitor, never activated, captured with Windows.Graphics.Capture.
 //!
 //! What it shows is one of two:
 //! - a page of a resource (`nui://<resource>/<file>`, `https://cfx-nui-<resource>/<file>`): an iframe of the same root
@@ -24,6 +25,8 @@ pub const MAX_SIDE: u32 = 4096;
 const MAX_QUEUED: usize = 256;
 /// The least time between two pictures, in 100 ns: 16 ms. A screen in the world gets 30 a second by default.
 const PICTURE_INTERVAL_100NS: i64 = 160_000;
+/// The same for CEF: pictures a second at most.
+const FRAME_RATE: i32 = 60;
 const ROOT_URL: &str = "http://nui.localhost/";
 const BAD_ADDRESS: &str = "its address is not a resource's page, https, http or data";
 const OWN_NETWORK: &str = "its address is on the player's own PC or network";
@@ -135,35 +138,66 @@ pub struct Mouse {
     clicks: crate::nui_surface::Clicks,
 }
 
+/// What the mouse did: a button by its number, its name and its bit, with the clicks in a row.
+enum Act {
+    Move,
+    Down((u32, &'static str, u32), u32),
+    Up((u32, &'static str, u32), u32),
+    Wheel(i32, i32),
+}
+
 impl Mouse {
     /// `kind`: `move` (x, y), `down` / `up` (a button's name) or `wheel` (deltaY, deltaX; up and left are positive, as
     /// FiveM's Chromium takes them).
-    pub fn event(&mut self, kind: &str, a: &str, b: &str, now_ms: u64) -> Option<String> {
+    fn act(&mut self, kind: &str, a: &str, b: &str, now_ms: u64) -> Option<Act> {
         let num = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(-100_000.0, 100_000.0) as i32);
-        let (x, y) = (self.x, self.y);
         match kind {
             "move" => {
                 (self.x, self.y) = (num(a)?, num(b)?);
-                Some(format!(r#"{{"type":"mouseMoved","x":{},"y":{},"button":"{}","buttons":{}}}"#, self.x, self.y, crate::nui_surface::held_button(self.held), self.held))
+                Some(Act::Move)
             }
             "down" => {
-                let (n, name, bit) = button(a)?;
-                self.held |= bit;
-                let count = self.clicks.press(n, x, y, now_ms, 500, 4);
-                Some(format!(r#"{{"type":"mousePressed","x":{x},"y":{y},"button":"{name}","buttons":{},"clickCount":{count}}}"#, self.held))
+                let which = button(a)?;
+                self.held |= which.2;
+                Some(Act::Down(which, self.clicks.press(which.0, self.x, self.y, now_ms, 500, 4)))
             }
             "up" => {
-                let (_, name, bit) = button(a)?;
-                self.held &= !bit;
-                let count = self.clicks.count().max(1);
-                Some(format!(r#"{{"type":"mouseReleased","x":{x},"y":{y},"button":"{name}","buttons":{},"clickCount":{count}}}"#, self.held))
+                let which = button(a)?;
+                self.held &= !which.2;
+                Some(Act::Up(which, self.clicks.count().max(1)))
             }
-            "wheel" => {
-                let (dy, dx) = (num(a)?, num(b)?);
-                Some(format!(r#"{{"type":"mouseWheel","x":{x},"y":{y},"deltaX":{},"deltaY":{},"buttons":{}}}"#, -dx, -dy, self.held))
-            }
+            "wheel" => Some(Act::Wheel(num(b)?, num(a)?)),
             _ => None,
         }
+    }
+
+    /// The event for WebView2: `Input.dispatchMouseEvent`'s parameters.
+    pub fn event(&mut self, kind: &str, a: &str, b: &str, now_ms: u64) -> Option<String> {
+        let act = self.act(kind, a, b, now_ms)?;
+        let (x, y, held) = (self.x, self.y, self.held);
+        Some(match act {
+            Act::Move => format!(r#"{{"type":"mouseMoved","x":{x},"y":{y},"button":"{}","buttons":{held}}}"#, crate::nui_surface::held_button(held)),
+            Act::Down((_, name, _), count) => {
+                format!(r#"{{"type":"mousePressed","x":{x},"y":{y},"button":"{name}","buttons":{held},"clickCount":{count}}}"#)
+            }
+            Act::Up((_, name, _), count) => {
+                format!(r#"{{"type":"mouseReleased","x":{x},"y":{y},"button":"{name}","buttons":{held},"clickCount":{count}}}"#)
+            }
+            Act::Wheel(dx, dy) => format!(r#"{{"type":"mouseWheel","x":{x},"y":{y},"deltaX":{},"deltaY":{},"buttons":{held}}}"#, -dx, -dy),
+        })
+    }
+
+    /// The event for CEF, whose button numbers are left 0, middle 1, right 2, and whose wheel goes the way FiveM's does.
+    pub fn cef(&mut self, kind: &str, a: &str, b: &str, now_ms: u64) -> Option<cef::Input> {
+        use super::cef_input::{LEFT_MOUSE, MIDDLE_MOUSE, MOUSE_DOWN, MOUSE_MOVE, MOUSE_UP, MOUSE_WHEEL, RIGHT_MOUSE};
+        let (kind, a, b) = match self.act(kind, a, b, now_ms)? {
+            Act::Move => (MOUSE_MOVE, 0, 0),
+            Act::Down((n, ..), count) => (MOUSE_DOWN, [0, 2, 1][n as usize], count.min(3) as i32),
+            Act::Up((n, ..), count) => (MOUSE_UP, [0, 2, 1][n as usize], count.min(3) as i32),
+            Act::Wheel(dx, dy) => (MOUSE_WHEEL, dx, dy),
+        };
+        let modifiers = [(1, LEFT_MOUSE), (2, RIGHT_MOUSE), (4, MIDDLE_MOUSE)].iter().filter(|(bit, _)| self.held & bit != 0).map(|(_, flag)| flag).sum();
+        Some(cef::Input { kind, x: self.x, y: self.y, a, b, modifiers, system_key: 0 })
     }
 }
 
@@ -193,11 +227,27 @@ impl Calls {
     }
 }
 
-struct Dui {
+/// What a DUI's browser in CEF says.
+pub(super) enum Heard {
+    Ready(bool),
+    Message(String),
+    Surface(crate::nui_surface::Announce),
+    Failed(&'static str),
+}
+
+/// WebView2 draws in a window, which is captured.
+struct Window {
     window: tao::window::Window,
-    webview: wry::WebView,
     capture: Option<crate::nui_surface::Capture>,
     size: PhysicalSize<u32>,
+}
+
+struct Dui {
+    browser: Browser,
+    /// None with CEF.
+    window: Option<Window>,
+    /// Which of all the browsers opened: a number may be used again while an older one still says something.
+    serial: u32,
     /// The resource whose page shows ("" while the browser's top page is another address).
     res: String,
     /// The page to open in the root page once it is ready.
@@ -208,10 +258,32 @@ struct Dui {
     mouse: Mouse,
 }
 
+impl Dui {
+    fn post(&self, msg: &RootMsg) {
+        post_root_msg(&self.browser, msg);
+    }
+    fn load(&self, url: &str) {
+        match &self.browser {
+            Browser::WebView2(view) => { let _ = view.load_url(url); }
+            Browser::Cef(host) => { host.load(url); }
+        }
+    }
+    /// To a top page that is not ours, as FiveM does in a DUI: `window.postMessage`. The JSON goes in as a string the
+    /// page's own parser reads, so what is not JSON is never run as script on a site.
+    fn post_to_web(&self, json: &str) {
+        let script = format!("try{{window.postMessage(JSON.parse({}),'*')}}catch(e){{}}", js_str(json));
+        match &self.browser {
+            Browser::WebView2(view) => { let _ = view.evaluate_script(&script); }
+            Browser::Cef(host) => { host.eval(&script); }
+        }
+    }
+}
+
 /// The DUIs open, by the number vimp.dll gave each.
 pub struct Duis {
     open: HashMap<u32, Dui>,
     calls: Rc<RefCell<Calls>>,
+    cef: Option<cef::Api>,
     files: ResourceStore,
     native: Rc<RefCell<NativeCalls>>,
     writer: Arc<Mutex<TcpStream>>,
@@ -219,7 +291,7 @@ pub struct Duis {
     event: Option<(Arc<crate::nui_surface::Event>, String)>,
     /// The resource pages' browser arguments: WebView2 refuses others in the same data folder.
     browser_args: Option<String>,
-    /// Off in cli/tests/nui_dui.rs: GitHub's Windows machines cannot capture a window.
+    /// Off in cli/tests/nui_dui.rs with WebView2: GitHub's Windows machines cannot capture a window.
     pub pictures: bool,
     opened: u32,
     started: std::time::Instant,
@@ -227,6 +299,7 @@ pub struct Duis {
 
 impl Duis {
     pub fn new(
+        cef: Option<cef::Api>,
         files: ResourceStore,
         native: Rc<RefCell<NativeCalls>>,
         writer: Arc<Mutex<TcpStream>>,
@@ -236,6 +309,7 @@ impl Duis {
         Duis {
             open: HashMap::new(),
             calls: Rc::default(),
+            cef,
             files,
             native,
             writer,
@@ -280,11 +354,97 @@ impl Duis {
             Ok(to) => to,
             Err(why) => return self.failed(id, why),
         };
-        match self.build(at, web, id, to, w, h) {
+        self.opened += 1;
+        let made = match self.cef {
+            Some(api) => self.build_cef(api, id, to, w, h),
+            None => self.build(at, web, id, to, w, h),
+        };
+        match made {
             Ok(dui) => {
                 self.open.insert(id, dui);
             }
             Err(e) => self.failed(id, &e),
+        }
+    }
+
+    /// The event every picture sets, and its name.
+    fn event(&mut self) -> Result<(Arc<crate::nui_surface::Event>, String), String> {
+        if self.event.is_none() {
+            let name = format!("Local\\vimp-dui-frame-{}", std::process::id());
+            self.event = Some((Arc::new(crate::nui_surface::Event::create(&name)?), name));
+        }
+        Ok(self.event.clone().expect("made above"))
+    }
+
+    fn build_cef(&mut self, api: cef::Api, id: u32, to: Target, w: u32, h: u32) -> Result<Dui, String> {
+        let serial = self.opened;
+        let (first, res, page) = first_page(to);
+        let (event, _) = self.event()?;
+        let (files, routes, asks) = (self.files.clone(), self.native.borrow().routes.clone(), self.asks());
+        let tell = |proxy: &tao::event_loop::EventLoopProxy<Ev>| {
+            let proxy = proxy.clone();
+            move |heard: Heard| { let _ = proxy.send_event(Ev::DuiCef(id, serial, heard)); }
+        };
+        let (picture, no_picture, state, message) = (tell(&self.proxy), tell(&self.proxy), tell(&self.proxy), tell(&self.proxy));
+        let raw = self.proxy.clone();
+        // As pixels: the game copies them into textures of its own (client/page_texture.cpp), not from Chromium's.
+        let pictures = cef_pictures(false, format!("Local\\vimp-dui-{}-{serial}", std::process::id()), event, PictureSays {
+            section: Box::new(move |a| picture(Heard::Surface(a))),
+            drawn: Box::new(|| {}),
+            failed: Box::new(move || no_picture(Heard::Failed("its picture cannot be shared"))),
+            log: Box::new(|_| {}),
+        });
+        let host = cef::Host::create(api, cef::Options {
+            kind: cef::Kind::Dui(first),
+            parent_hwnd: 0, width_dip: w as i32, height_dip: h as i32, scale: 1.0, frame_rate: FRAME_RATE,
+            allow_devtools: false,
+            shared_texture: pictures.accelerated.is_some(),
+        }, cef::Callbacks {
+            accelerated: pictures.accelerated,
+            paint: pictures.paint,
+            request: Box::new(move |request, later| {
+                cef_raw_call(&routes, &raw, &request, later)
+                    .unwrap_or_else(|| cef_resource(&files, &PersonalStore::default(), request))
+            }),
+            media: None, // refused
+            navigate: Some(Box::new(move |url| may_go(url, asks))),
+            message: Box::new(move |json| message(Heard::Message(json.to_owned()))),
+            state: Box::new(move |code| match code {
+                3 => state(Heard::Ready(false)), // our root page says it itself, once its script runs
+                -1 => state(Heard::Failed("its browser did not start")),
+                -2 => state(Heard::Failed("its page process ended")),
+                _ => {}
+            }),
+            log: Box::new(|_, _| {}),
+        })?;
+        host.focus(true); // it draws as the page in use, and takes no key: none is sent
+        Ok(Dui { browser: Browser::Cef(host), window: None, serial, res, page, root_ready: false, web_ready: false,
+                 queued: Vec::new(), mouse: Mouse::default() })
+    }
+
+    /// What a DUI's browser in CEF said.
+    pub fn heard(&mut self, id: u32, serial: u32, heard: Heard) {
+        if self.open.get(&id).is_none_or(|d| d.serial != serial) {
+            return;
+        }
+        match heard {
+            Heard::Ready(root) => self.ready(id, root),
+            // Only our root page has the bridge.
+            Heard::Message(json) => match said(&self.calls, &self.writer, id, &json) {
+                Some(IpcMsg::RootReady) => self.ready(id, true),
+                Some(_) => handle_ipc(&self.writer, &self.proxy, None, &json),
+                None => {}
+            },
+            Heard::Surface(a) if self.pictures => {
+                let Some((_, event)) = &self.event else { return };
+                let (id, w, h) = (id.to_string(), a.width.to_string(), a.height.to_string());
+                send(&self.writer, FROM_DUI_SURFACE, &[id.as_bytes(), a.section.as_bytes(), w.as_bytes(), h.as_bytes(), event.as_bytes()]);
+            }
+            Heard::Surface(_) => {}
+            Heard::Failed(why) => {
+                self.destroy(id);
+                self.failed(id, why);
+            }
         }
     }
 
@@ -311,10 +471,7 @@ impl Duis {
         click_through(&window, true);
         set_no_activate(window.hwnd() as isize, true);
 
-        let (first, res, page) = match to {
-            Target::Page { res, url } => (ROOT_URL.to_string(), res.clone(), Some((res, url))),
-            Target::Web(url) => (url, String::new(), None),
-        };
+        let (first, res, page) = first_page(to);
         let served = self.files.clone();
         let asks = self.asks();
         let (calls, writer, proxy, load_proxy) = (self.calls.clone(), self.writer.clone(), self.proxy.clone(), self.proxy.clone());
@@ -327,37 +484,17 @@ impl Duis {
                 if !from_root(&req.uri().to_string()) {
                     return;
                 }
-                match parse_ipc(req.body()) {
+                match said(&calls, &writer, id, req.body()) {
+                    None => {}
                     Some(IpcMsg::RootReady) => {
                         let _ = proxy.send_event(Ev::DuiReady(id, true));
                     }
-                    Some(IpcMsg::Call { id: local, res, name, body, metadata }) => {
-                        if !valid_resource_name(&res) {
-                            return;
-                        }
-                        let global = calls.borrow_mut().add(id, &local).to_string();
-                        let mut fields = vec![res.as_bytes(), name.as_bytes(), body.as_bytes(), global.as_bytes()];
-                        if let Some(ref metadata) = metadata {
-                            fields.push(metadata.as_bytes());
-                        }
-                        send(&writer, FROM_CALL, &fields);
-                    }
-                    Some(IpcMsg::OpenUrl { .. }) | None => {}
                     Some(_) => handle_ipc(&writer, &proxy, None, req.body()),
                 }
             })
             .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_url, _path| false)
-            .with_navigation_handler(move |url| {
-                if from_root(&url) {
-                    return true;
-                }
-                if asks && on_own_network(&url) {
-                    eprintln!("vimp nui: a DUI may not open the player's own network: {:?}", url.chars().take(200).collect::<String>());
-                    return false;
-                }
-                matches!(target(&url), Some(Target::Web(_)))
-            })
+            .with_navigation_handler(move |url| may_go(&url, asks))
             .with_on_page_load_handler(move |event, url| {
                 if matches!(event, wry::PageLoadEvent::Finished) && !from_root(&url) && url != "about:blank" {
                     let _ = load_proxy.send_event(Ev::DuiReady(id, false));
@@ -382,12 +519,7 @@ impl Duis {
 
         let mut capture = None;
         if self.pictures {
-            if self.event.is_none() {
-                let name = format!("Local\\vimp-dui-frame-{}", std::process::id());
-                self.event = Some((Arc::new(crate::nui_surface::Event::create(&name)?), name));
-            }
-            let (event, event_name) = self.event.clone().expect("made above");
-            self.opened += 1;
+            let (event, event_name) = self.event()?;
             let (w_surface, w_log) = (self.writer.clone(), self.writer.clone());
             let c = crate::nui_surface::Capture::start(
                 window.hwnd() as isize,
@@ -404,10 +536,9 @@ impl Duis {
             capture = Some(c);
         }
         Ok(Dui {
-            window,
-            webview,
-            capture,
-            size,
+            browser: Browser::WebView2(webview),
+            window: Some(Window { window, capture, size }),
+            serial: self.opened,
             res,
             page,
             root_ready: false,
@@ -429,7 +560,7 @@ impl Duis {
         match to {
             Target::Page { res, url } => {
                 if !d.res.is_empty() && d.res != res && d.root_ready {
-                    post_webview_msg(&d.webview, &RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&d.res))));
+                    d.post(&RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&d.res))));
                 }
                 let root_shows = !d.res.is_empty();
                 d.res = res.clone();
@@ -438,14 +569,14 @@ impl Duis {
                     self.open_page(id); // now, or when the root page says it is ready
                 } else {
                     d.root_ready = false;
-                    let _ = d.webview.load_url(ROOT_URL);
+                    d.load(ROOT_URL);
                 }
             }
             Target::Web(url) => {
                 d.res.clear();
                 d.page = None;
                 d.root_ready = false;
-                let _ = d.webview.load_url(&url);
+                d.load(&url);
             }
         }
     }
@@ -453,12 +584,12 @@ impl Duis {
     fn open_page(&mut self, id: u32) {
         let Some(d) = self.open.get_mut(&id).filter(|d| d.root_ready) else { return };
         let Some((res, url)) = d.page.take() else { return };
-        let post = |json: String| post_webview_msg(&d.webview, &RootMsg::plain(json));
+        let post = |json: String| d.post(&RootMsg::plain(json));
         post(format!(r#"{{"t":"page","res":{},"url":{},"origin":{}}}"#, js_str(&res), js_str(&url), js_str(&cfx_origin(&res))));
         // The page takes the mouse (SendDuiMouse...): a frame of the root page without the focus lets it through.
         post(format!(r#"{{"t":"focus","res":{},"kb":false,"cursor":true}}"#, js_str(&res)));
-        for m in d.queued.drain(..) {
-            post_webview_msg(&d.webview, &RootMsg::with_raw_data("msg", "res", &res, &m));
+        for m in std::mem::take(&mut d.queued) {
+            d.post(&RootMsg::with_raw_data("msg", "res", &res, &m));
         }
     }
 
@@ -473,14 +604,14 @@ impl Duis {
             let routes = self.native.borrow().routes.clone();
             for (res, names) in routes.lock().unwrap().iter() {
                 for name in names {
-                    post_webview_msg(&d.webview, &RootMsg::plain(raw_route_json(res, name, true)));
+                    d.post(&RootMsg::plain(raw_route_json(res, name, true)));
                 }
             }
             self.open_page(id);
         } else {
             d.web_ready = true;
             for m in std::mem::take(&mut d.queued) {
-                post_to_web(&d.webview, &m);
+                d.post_to_web(&m);
             }
         }
     }
@@ -489,9 +620,9 @@ impl Duis {
     pub fn message(&mut self, id: u32, json: &str) {
         let Some(d) = self.open.get_mut(&id) else { return };
         if !d.res.is_empty() && d.root_ready && d.page.is_none() {
-            post_webview_msg(&d.webview, &RootMsg::with_raw_data("msg", "res", &d.res, json));
+            d.post(&RootMsg::with_raw_data("msg", "res", &d.res, json));
         } else if d.res.is_empty() && d.web_ready {
-            post_to_web(&d.webview, json);
+            d.post_to_web(json);
         } else {
             if d.queued.len() >= MAX_QUEUED {
                 d.queued.remove(0);
@@ -503,8 +634,17 @@ impl Duis {
     pub fn mouse(&mut self, id: u32, kind: &str, a: &str, b: &str) {
         let now = self.started.elapsed().as_millis() as u64;
         let Some(d) = self.open.get_mut(&id) else { return };
-        if let Some(params) = d.mouse.event(kind, a, b, now) {
-            cdp(&d.webview, "Input.dispatchMouseEvent", &params);
+        match &d.browser {
+            Browser::WebView2(view) => {
+                if let Some(params) = d.mouse.event(kind, a, b, now) {
+                    cdp(view, "Input.dispatchMouseEvent", &params);
+                }
+            }
+            Browser::Cef(host) => {
+                if let Some(input) = d.mouse.cef(kind, a, b, now) {
+                    host.input(&input);
+                }
+            }
         }
     }
 
@@ -512,28 +652,28 @@ impl Duis {
     pub fn reply(&mut self, id: u32, json: impl FnOnce(&str) -> String) -> bool {
         let Some((dui, local)) = self.calls.borrow_mut().take(id) else { return false };
         if let Some(d) = self.open.get(&dui).filter(|d| d.root_ready) {
-            post_webview_msg(&d.webview, &RootMsg::plain(json(&local)));
+            d.post(&RootMsg::plain(json(&local)));
         }
         true
     }
 
     pub fn raw_route(&self, json: &str) {
         for d in self.open.values().filter(|d| d.root_ready) {
-            post_webview_msg(&d.webview, &RootMsg::plain(json.to_string()));
+            d.post(&RootMsg::plain(json.to_string()));
         }
     }
 
     pub fn destroy(&mut self, id: u32) {
-        if let Some(mut d) = self.open.remove(&id) {
-            d.capture = None; // before its window goes
+        if let Some(mut w) = self.open.remove(&id).and_then(|d| d.window) {
+            w.capture = None; // before its window goes
         }
     }
 
     /// Windows resizes a window when the scale of the monitor nearest to it changes: back to its size.
     pub fn tick(&self) {
-        for d in self.open.values() {
-            if d.window.inner_size() != d.size {
-                d.window.set_inner_size(d.size);
+        for w in self.open.values().filter_map(|d| d.window.as_ref()) {
+            if w.window.inner_size() != w.size {
+                w.window.set_inner_size(w.size);
             }
         }
     }
@@ -543,10 +683,44 @@ fn from_root(url: &str) -> bool {
     url.to_ascii_lowercase().starts_with(ROOT_URL)
 }
 
-/// As FiveM does in a DUI: `window.postMessage`. The JSON goes in as a string the page's own parser reads, so what is
-/// not JSON is never run as script on a site.
-fn post_to_web(webview: &wry::WebView, json: &str) {
-    let _ = webview.evaluate_script(&format!("try{{window.postMessage(JSON.parse({}),'*')}}catch(e){{}}", js_str(json)));
+/// The browser's first address, the resource whose page it shows ("": none) and the page our root opens.
+fn first_page(to: Target) -> (String, String, Option<(String, String)>) {
+    match to {
+        Target::Page { res, url } => (ROOT_URL.to_string(), res.clone(), Some((res, url))),
+        Target::Web(url) => (url, String::new(), None),
+    }
+}
+
+/// Whether a DUI's top page may go to `url`, by itself or redirected.
+fn may_go(url: &str, asks: bool) -> bool {
+    if from_root(url) {
+        return true;
+    }
+    if asks && on_own_network(url) {
+        eprintln!("vimp nui: a DUI may not open the player's own network: {:?}", url.chars().take(200).collect::<String>());
+        return false;
+    }
+    matches!(target(url), Some(Target::Web(_)))
+}
+
+/// What our root page in DUI `id` said. A callback goes to the game from here, with a number of its own; None: nothing
+/// more to do with it.
+fn said(calls: &RefCell<Calls>, writer: &Arc<Mutex<TcpStream>>, id: u32, json: &str) -> Option<IpcMsg> {
+    match parse_ipc(json)? {
+        IpcMsg::Call { id: local, res, name, body, metadata } => {
+            if valid_resource_name(&res) {
+                let global = calls.borrow_mut().add(id, &local).to_string();
+                let mut fields = vec![res.as_bytes(), name.as_bytes(), body.as_bytes(), global.as_bytes()];
+                if let Some(metadata) = &metadata {
+                    fields.push(metadata.as_bytes());
+                }
+                send(writer, FROM_CALL, &fields);
+            }
+            None
+        }
+        IpcMsg::OpenUrl { .. } => None,
+        other => Some(other),
+    }
 }
 
 /// Nobody sees a DUI's window, so nothing in it may wait for an answer: every permission and screen capture is
@@ -664,6 +838,20 @@ mod tests {
         assert!(m.event("wheel", "120", "0", 200).unwrap().contains(r#""deltaY":-120"#));
         assert_eq!(m.event("move", "NaN", "1", 0), None);
         assert_eq!(m.event("down", "fourth", "", 0), None);
+    }
+
+    #[test]
+    fn the_scripts_mouse_becomes_cefs_input() {
+        use super::super::cef_input::*;
+        let mut m = Mouse::default();
+        let mut go = |kind: &str, a: &str, b: &str| m.cef(kind, a, b, 0).map(|i| (i.kind, i.x, i.y, i.a, i.b, i.modifiers));
+        assert_eq!(go("move", "10", "20.7"), Some((MOUSE_MOVE, 10, 20, 0, 0, 0)));
+        assert_eq!(go("down", "right", ""), Some((MOUSE_DOWN, 10, 20, 2, 1, RIGHT_MOUSE)));
+        assert_eq!(go("move", "11", "20"), Some((MOUSE_MOVE, 11, 20, 0, 0, RIGHT_MOUSE)));
+        assert_eq!(go("up", "right", ""), Some((MOUSE_UP, 11, 20, 2, 1, 0)));
+        assert_eq!(go("down", "middle", ""), Some((MOUSE_DOWN, 11, 20, 1, 1, MIDDLE_MOUSE)));
+        assert_eq!(go("wheel", "120", "-30"), Some((MOUSE_WHEEL, 11, 20, -30, 120, MIDDLE_MOUSE)));
+        assert_eq!(go("down", "fourth", ""), None);
     }
 
     #[test]

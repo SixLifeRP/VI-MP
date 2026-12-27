@@ -10,7 +10,8 @@ extern "C" {
 #endif
 
 // V2 added the shared-texture and media fields at the end of VimpCefHostOptionsV1, and the request's headers.
-enum { VIMP_CEF_ABI_V1 = 2 };
+// V3 added the kinds of page (their fields at the end of the options) and `load` and `eval`.
+enum { VIMP_CEF_ABI_V1 = 3 };
 typedef struct VimpCefHost VimpCefHost;
 
 // Rust callbacks run on CEF threads and must be nonblocking, thread-safe and must not unwind.
@@ -26,7 +27,8 @@ typedef struct VimpCefCallbacksV1 {
                     const char* range, const uint8_t* body, size_t body_size, const char* headers,
                     VimpCefReply reply, void* reply_ctx);
     void (*message)(void*, const char* json, size_t size);
-    void (*state)(void*, int state); // 1 browser created, 2 root loaded; -1 failed, -2 renderer gone
+    // 1 browser created, 2 root loaded, 3 another page loaded in its place (DUI); -1 failed, -2 renderer gone
+    void (*state)(void*, int state);
     void (*log)(void*, int severity, const char* utf8);
 } VimpCefCallbacksV1;
 
@@ -49,7 +51,19 @@ typedef struct VimpCefHostOptionsV1 {
     // V2. A resource's iframe (its `name`, its origin) asks for the microphone (1) and/or the webcam (2). Null: refused.
     void (*media)(void*, const char* frame_name, const char* origin, uint32_t wanted, VimpCefMediaAnswer answer,
                   void* answer_ctx);
+    // V3. What the browser shows (VimpCefKind), which says whose page gets the bridge and where it may go.
+    int kind;
+    const char* first_url;       // copied; null: the kind's own root page
+    const char* script;          // copied; null: none. Runs in the root page before its own scripts
+    // V3. DUI: whether the top page may go to this address. On CEF's UI thread: answer at once. Null: nowhere else.
+    int (*navigate)(void*, const char* url);
 } VimpCefHostOptionsV1;
+
+enum VimpCefKind {
+    VIMP_CEF_PAGES,     // the resources' pages over the game, as iframes of http://nui.localhost/
+    VIMP_CEF_DUI,       // one page in the world (CreateDui): that root with one iframe, or any site instead of it
+    VIMP_CEF_LAUNCHER   // the launcher's own page in the game, http://vimp.localhost/launcher/index.html, and only it
+};
 
 enum VimpCefInputKind {
     VIMP_CEF_MOUSE_MOVE, VIMP_CEF_MOUSE_LEAVE, VIMP_CEF_MOUSE_DOWN, VIMP_CEF_MOUSE_UP,
@@ -81,6 +95,8 @@ typedef struct VimpCefApiV1 {
     int (*devtools)(VimpCefHost*);
     int (*close)(VimpCefHost*);  // consumes on success; on failure keep handle for retry
     int (*game)(VimpCefHost*, uint32_t pid);  // whose window the pages are drawn in: DevTools picks elements there
+    int (*load)(VimpCefHost*, const char* url);                 // V3: the top page goes there
+    int (*eval)(VimpCefHost*, const char* script, size_t size); // V3: runs in the top page, whichever it is
 } VimpCefApiV1;
 
 #ifdef __cplusplus

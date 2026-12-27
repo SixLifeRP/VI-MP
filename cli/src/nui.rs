@@ -70,7 +70,7 @@ use wry::{WebContext, WebViewBuilder};
 #[path = "nui_cef_bridge.rs"]
 pub(crate) mod cef;
 #[path = "nui_cef_input.rs"]
-mod cef_input;
+pub(crate) mod cef_input;
 use cef_input::CefInput;
 #[path = "nui_cef_trace.rs"]
 mod native_trace;
@@ -579,6 +579,8 @@ enum Ev {
     RootReady,
     /// A DUI's page has loaded: its number, and whether it is the root page (dui.rs).
     DuiReady(u32, bool),
+    /// From a DUI's browser in CEF: its number, which of the browsers with that number, and what happened.
+    DuiCef(u32, u32, dui::Heard),
     /// What a resource's page says of its tracks: microphone, webcam.
     Media(String, bool, bool),
     /// Whether Windows sees a microphone open in WebView2's processes.
@@ -1098,7 +1100,7 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
             Browser::Cef(host) => { host.hidden(true); }
         }
     }
-    let mut duis = dui::Duis::new(files.clone(), native.clone(), writer.clone(), event_loop.create_proxy(), browser_args.clone());
+    let mut duis = dui::Duis::new(cef_api, files.clone(), native.clone(), writer.clone(), event_loop.create_proxy(), browser_args.clone());
     duis.pictures = !args.iter().any(|a| a == "--no-dui-pictures");
     // The microphone and the webcam: the browser's permission request goes to the player (nui_media.rs).
     let mut media = match &webview {
@@ -1372,6 +1374,7 @@ pub(crate) fn run_with_backend(args: &[String], cef_api: Option<cef::Api>) -> Re
                 }
             }
             Ev::DuiReady(id, root) => duis.ready(id, root),
+            Ev::DuiCef(id, browser, heard) => duis.heard(id, browser, heard),
             Ev::Media(res, mic, cam) => media.report(&res, mic, cam),
             Ev::MicOpen(open) => {
                 for m in media.opened(open) {
@@ -1911,6 +1914,104 @@ fn cef_resource(files: &ResourceStore, personal: &PersonalStore, request: cef::R
     })
 }
 
+/// What `cef_pictures` tells, on CEF's thread: nothing here may wait.
+pub(crate) struct PictureSays {
+    /// The pictures come in a section of another size from now on.
+    pub section: Box<dyn Fn(crate::nui_surface::Announce) + Send + Sync>,
+    /// A picture went to the game.
+    pub drawn: Box<dyn Fn() + Send + Sync>,
+    /// They cannot be read or shared: no more come from this browser.
+    pub failed: Box<dyn Fn() + Send + Sync>,
+    pub log: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+pub(crate) struct Pictures {
+    /// Some: ask CEF for shared textures.
+    pub accelerated: Option<cef::Accelerated>,
+    pub paint: cef::Paint,
+}
+
+/// A CEF browser's pictures to the game, in sections called `prefix`...: with `gpu` as textures copied on the graphics
+/// card (nui_surface.rs), and as pixels without it or when this PC has no device for them.
+pub(crate) fn cef_pictures(gpu: bool, prefix: String, frame_event: Arc<crate::nui_surface::Event>, says: PictureSays) -> Pictures {
+    use crate::nui_surface::{BgraPublisher, GpuFrames};
+    let says = Arc::new(says);
+    let surface = Arc::new(Mutex::new(BgraPublisher::new(prefix, frame_event)));
+    let failed = Arc::new(AtomicBool::new(false));
+    let frames = match gpu.then(GpuFrames::new) {
+        Some(Ok(g)) => {
+            (says.log)(&format!("CEF pictures go to the game as shared textures ({})", g.adapter));
+            Some(Mutex::new(g))
+        }
+        Some(Err(e)) => {
+            (says.log)(&format!("CEF pictures go as pixels: {e}"));
+            None
+        }
+        None => None,
+    };
+    let accelerated = frames.map(|gpu| {
+        let (surface, failed, says) = (surface.clone(), failed.clone(), says.clone());
+        Box::new(move |lent: &crate::nui_surface::Lent| {
+            if failed.load(Ordering::Relaxed) { return; }
+            let (Ok(mut surface), Ok(mut gpu)) = (surface.lock(), gpu.lock()) else { return };
+            let result = surface.publish_texture(&mut gpu, lent, |a| (says.section)(a));
+            if let Some(why) = gpu.logged.take() {
+                (says.log)(&format!("CEF textures cannot be shared ({why}): pixels"));
+            }
+            match result {
+                Ok(true) => { (says.drawn)(); gpu.failures = 0; }
+                Ok(false) => {}
+                Err(e) => {
+                    // Chromium's texture cannot be read here at all: another browser may do better.
+                    gpu.failures += 1;
+                    if gpu.failures == 1 {
+                        (says.log)(&format!("CEF texture: {e}"));
+                    }
+                    if gpu.failures >= 30 {
+                        failed.store(true, Ordering::Relaxed);
+                        (says.failed)();
+                    }
+                }
+            }
+        }) as cef::Accelerated
+    });
+    let paint = Box::new(move |pixels: &[u8], width: u32, height: u32| {
+        if failed.load(Ordering::Relaxed) { return; }
+        let Ok(mut surface) = surface.lock() else { return };
+        match surface.publish(pixels, width, height, width as usize * 4, |a| (says.section)(a)) {
+            Ok(true) => (says.drawn)(),
+            Ok(false) => {}
+            Err(_) => {
+                failed.store(true, Ordering::Relaxed);
+                (says.failed)();
+            }
+        }
+    });
+    Pictures { accelerated, paint }
+}
+
+/// A raw NUI callback: the game answers, later (as WebView2's deferral does). None: the request is not one.
+fn cef_raw_call(
+    routes: &RawRoutes, proxy: &tao::event_loop::EventLoopProxy<Ev>, request: &cef::Request<'_>, later: &mut Option<cef::Later>,
+) -> Option<Option<cef::Response>> {
+    let (res, name) = parse_cfx_url(request.url)?;
+    if origin_is_personal(request.origin) || !raw_route_matches(routes, &res, &name) {
+        return None;
+    }
+    let headers: Vec<(String, String)> = request.headers.split("\r\n").filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+    let (text, metadata) = raw_call(request.method, request.url, request.origin, &headers, request.body);
+    if text.len() + metadata.len() + res.len() + name.len() + 64 > MAX_FRAME_BYTES {
+        return Some(Some(cef::Response {
+            status: 413, reason: "Payload Too Large".into(), headers: Vec::new(), body: cef::Body::Empty,
+        }));
+    }
+    if let Some(later) = later.take() {
+        let _ = proxy.send_event(Ev::CefRawCall(CefRawCall { res, name, text, metadata, later }));
+    }
+    Some(None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_cef(
     api: cef::Api, round: u32, window: &tao::window::Window, proxy: &tao::event_loop::EventLoopProxy<Ev>,
@@ -1918,96 +2019,29 @@ fn start_cef(
     (views, writer): (game_view::Shared, Arc<Mutex<TcpStream>>),
     frame_event: Arc<crate::nui_surface::Event>, paint_count: Arc<AtomicU64>, pid: u32,
 ) -> Result<cef::Host, &'static str> {
-    use crate::nui_surface::{BgraPublisher, GpuFrames};
-    let surface = Arc::new(Mutex::new(BgraPublisher::new(format!("Local\\vimp-nui-cef-surface-{pid}-{round}"), frame_event)));
-    let paint_proxy = proxy.clone();
-    let gpu_proxy = proxy.clone();
-    let state_proxy = proxy.clone();
-    let messages = proxy.clone();
-    let (raw_proxy, media_proxy) = (proxy.clone(), proxy.clone());
-    let failed = Arc::new(AtomicBool::new(false));
-    // Chromium's pictures as textures, copied on the GPU (nui_surface.rs). Without a device for them, pixels.
-    let gpu = match GpuFrames::new() {
-        Ok(g) => {
-            send(&writer, FROM_LOG, &[b"backend", format!("CEF pictures go to the game as shared textures ({})", g.adapter).as_bytes()]);
-            Some(Mutex::new(g))
-        }
-        Err(e) => {
-            send(&writer, FROM_LOG, &[b"backend", format!("CEF pictures go as pixels: {e}").as_bytes()]);
-            None
-        }
-    };
-    let shared_texture = gpu.is_some();
-    let accelerated: Option<cef::Accelerated> = gpu.map(|gpu| {
-        let (surface, failed, paint_count, writer) = (surface.clone(), failed.clone(), paint_count.clone(), writer.clone());
-        Box::new(move |lent: &crate::nui_surface::Lent| {
-            if failed.load(Ordering::Relaxed) { return; }
-            let (Ok(mut surface), Ok(mut gpu)) = (surface.lock(), gpu.lock()) else { return };
-            let result = surface.publish_texture(&mut gpu, lent, |a| {
-                let _ = gpu_proxy.send_event(Ev::CefSurface(round, a));
-            });
-            if let Some(why) = gpu.logged.take() {
-                send(&writer, FROM_LOG, &[b"backend", format!("CEF textures cannot be shared ({why}): pixels").as_bytes()]);
-            }
-            match result {
-                Ok(true) => { paint_count.fetch_add(1, Ordering::Relaxed); gpu.failures = 0; }
-                Ok(false) => {}
-                Err(e) => {
-                    // Chromium's texture cannot be read here at all: another browser may do better.
-                    gpu.failures += 1;
-                    if gpu.failures == 1 {
-                        send(&writer, FROM_LOG, &[b"backend", format!("CEF texture: {e}").as_bytes()]);
-                    }
-                    if gpu.failures >= 30 {
-                        failed.store(true, Ordering::Relaxed);
-                        let _ = gpu_proxy.send_event(Ev::CefFailed(round));
-                    }
-                }
-            }
-        }) as cef::Accelerated
+    let (section, state_proxy, messages) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let (raw_proxy, media_proxy, no_picture) = (proxy.clone(), proxy.clone(), proxy.clone());
+    let log = writer.clone();
+    let pictures = cef_pictures(true, format!("Local\\vimp-nui-cef-surface-{pid}-{round}"), frame_event, PictureSays {
+        section: Box::new(move |a| { let _ = section.send_event(Ev::CefSurface(round, a)); }),
+        drawn: Box::new(move || { paint_count.fetch_add(1, Ordering::Relaxed); }),
+        failed: Box::new(move || { let _ = no_picture.send_event(Ev::CefFailed(round)); }),
+        log: Box::new(move |text| send(&log, FROM_LOG, &[b"backend", text.as_bytes()])),
     });
     cef::Host::create(api, cef::Options {
+        kind: cef::Kind::Pages,
         parent_hwnd: window.hwnd() as isize, width_dip: 1280, height_dip: 720,
         // 120: a picture is ready closer to the game's next frame (a page that moves reaches the game a frame sooner).
         scale: 1.0, frame_rate: 120,
         // The only call site for devtools is the existing F8/ACL game command. No TCP listener.
         allow_devtools: true,
-        shared_texture,
+        shared_texture: pictures.accelerated.is_some(),
     }, cef::Callbacks {
-        accelerated,
-        paint: Box::new(move |pixels, width, height| {
-            if failed.load(Ordering::Relaxed) { return; }
-            if let Ok(mut surface) = surface.lock() {
-                let result = surface.publish(pixels, width, height, width as usize * 4, |a| {
-                    let _ = paint_proxy.send_event(Ev::CefSurface(round, a));
-                });
-                match result {
-                    Ok(true) => { paint_count.fetch_add(1, Ordering::Relaxed); }
-                    Ok(false) => {}
-                    Err(_) => {
-                        failed.store(true, Ordering::Relaxed);
-                        let _ = paint_proxy.send_event(Ev::CefFailed(round));
-                    }
-                }
-            }
-        }),
+        accelerated: pictures.accelerated,
+        paint: pictures.paint,
         request: Box::new(move |request, later| {
-            // A raw NUI callback: the game answers, later (as WebView2's deferral does).
-            if let Some((res, name)) = parse_cfx_url(request.url) {
-                if !origin_is_personal(request.origin) && raw_route_matches(&routes, &res, &name) {
-                    let headers: Vec<(String, String)> = request.headers.split("\r\n").filter_map(|l| l.split_once(':'))
-                        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
-                    let (text, metadata) = raw_call(request.method, request.url, request.origin, &headers, request.body);
-                    if text.len() + metadata.len() + res.len() + name.len() + 64 > MAX_FRAME_BYTES {
-                        return Some(cef::Response {
-                            status: 413, reason: "Payload Too Large".into(), headers: Vec::new(), body: cef::Body::Empty,
-                        });
-                    }
-                    if let Some(later) = later.take() {
-                        let _ = raw_proxy.send_event(Ev::CefRawCall(CefRawCall { res, name, text, metadata, later }));
-                    }
-                    return None;
-                }
+            if let Some(answer) = cef_raw_call(&routes, &raw_proxy, &request, later) {
+                return answer;
             }
             game_view::serve(&views, &writer, &request).or_else(|| cef_resource(&files, &personal, request))
         }),
@@ -2015,6 +2049,7 @@ fn start_cef(
             let _ = media_proxy.send_event(Ev::CefMedia(name.to_owned(), origin.to_owned(), wanted, answer));
         })),
         message: Box::new(move |message| { let _ = messages.send_event(Ev::CefMessage(round, message.to_owned())); }),
+        navigate: None,
         state: Box::new(move |state| {
             if state < 0 { let _ = state_proxy.send_event(Ev::CefFailed(round)); }
         }),
@@ -2755,7 +2790,7 @@ fn send_checked_reports_a_closed_socket() {
     assert!(send_checked(&writer, FROM_CALL, &[b"request"]).is_err());
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

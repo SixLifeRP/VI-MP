@@ -16,6 +16,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -29,6 +30,8 @@
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_context_menu_handler.h"
+#include "include/cef_dialog_handler.h"
+#include "include/cef_jsdialog_handler.h"
 #include "include/cef_parser.h"
 #include "include/cef_permission_handler.h"
 #include "include/cef_render_handler.h"
@@ -41,6 +44,7 @@
 
 namespace {
 constexpr char kRoot[] = "http://nui.localhost/";
+constexpr char kLauncherRoot[] = "http://vimp.localhost/launcher/index.html";
 constexpr char kToRoot[] = "vimp.host-to-root";
 constexpr char kFromRoot[] = "vimp.root-to-host";
 constexpr size_t kMaxJson = 8u * 1024u * 1024u;
@@ -49,11 +53,13 @@ constexpr size_t kMaxRequest = 16u * 1024u * 1024u;
 constexpr size_t kMaxResponse = 64u * 1024u * 1024u;
 std::atomic<unsigned> pending_runtimes{0};
 
-bool trusted(CefRefPtr<CefFrame> frame) {
-    return frame && frame->IsMain() && frame->GetURL().ToString() == kRoot;
+const char* root_of(int kind) { return kind == VIMP_CEF_LAUNCHER ? kLauncherRoot : kRoot; }
+// The top page while it is our own (`root`): the only one with the bridge.
+bool trusted(CefRefPtr<CefFrame> frame, const char* root) {
+    return frame && frame->IsMain() && frame->GetURL().ToString() == root;
 }
 bool resource_document(CefRefPtr<CefFrame> frame) {
-    if (!frame || frame->IsMain() || !trusted(frame->GetParent())) return false;
+    if (!frame || frame->IsMain() || !trusted(frame->GetParent(), kRoot)) return false;
     CefURLParts url;
     if (!CefParseURL(frame->GetURL(), url)) return false;
     const auto host = CefString(&url.host).ToString();
@@ -77,13 +83,15 @@ bool root_site(const CefString& u) {
     return CefString(&parts.scheme).ToString() == "http" &&
            CefString(&parts.host).ToString() == "nui.localhost";
 }
-bool own_url(const CefString& u) {
+// An address the helper answers itself. The launcher's is served to its own browser only, and nothing else is to it.
+bool own_url(const CefString& u, int kind = VIMP_CEF_PAGES) {
     CefURLParts parts;
     if (!CefParseURL(u, parts)) return false;
     const auto scheme = CefString(&parts.scheme).ToString();
     const auto host = CefString(&parts.host).ToString();
     if (!CefString(&parts.port).empty() || !CefString(&parts.username).empty() ||
         !CefString(&parts.password).empty()) return false;
+    if (kind == VIMP_CEF_LAUNCHER) return scheme == "http" && host == "vimp.localhost";
     return (scheme == "http" && (host == "nui.localhost" || host == "personal.localhost")) ||
            (scheme == "https" && host.size() > 8 && host.compare(0, 8, "cfx-nui-") == 0);
 }
@@ -106,10 +114,10 @@ bool ui_later(std::function<void()> f, int64_t ms) {
 // Renderer native binding. Neither untrusted iframes nor their navigation targets see this.
 class RootMessage final : public CefV8Handler {
 public:
-    explicit RootMessage(CefRefPtr<CefFrame> frame) : frame_(frame) {}
+    RootMessage(CefRefPtr<CefFrame> frame, const char* root) : frame_(frame), root_(root) {}
     bool Execute(const CefString&, CefRefPtr<CefV8Value>,
                  const CefV8ValueList& args, CefRefPtr<CefV8Value>& ret, CefString&) override {
-        if (!trusted(frame_) || args.size() != 1 || !args[0]->IsString()) return false;
+        if (!trusted(frame_, root_) || args.size() != 1 || !args[0]->IsString()) return false;
         const auto data = args[0]->GetStringValue();
         if (data.length() > kMaxJson || data.ToString().size() > kMaxJson) return false;
         auto msg = CefProcessMessage::Create(kFromRoot);
@@ -120,6 +128,7 @@ public:
     }
 private:
     CefRefPtr<CefFrame> frame_;
+    const char* root_;
     IMPLEMENT_REFCOUNTING(RootMessage);
 };
 
@@ -137,11 +146,18 @@ public:
         if (std::wstring(GetCommandLineW()).find(L" --fake-media") != std::wstring::npos)
             line->AppendSwitch("use-fake-device-for-media-stream");
     }
-    void OnContextCreated(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
+    // In each page process, before anything of the browser runs there: what `Start` says of it. Never forgotten: the
+    // same browser may be made again in this process before its old one goes.
+    void OnBrowserCreated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDictionaryValue> extra) override {
+        if (!extra || !extra->HasKey("kind")) return;  // DevTools
+        browsers_[browser->GetIdentifier()] = {root_of(extra->GetInt("kind")), extra->GetString("script")};
+    }
+    void OnContextCreated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                           CefRefPtr<CefV8Context> context) override {
-        if (!trusted(frame)) return;
+        const auto known = browsers_.find(browser->GetIdentifier());
+        if (known == browsers_.end() || !trusted(frame, known->second.root)) return;
         auto global = context->GetGlobal();
-        global->SetValue("__vimpCefPost", CefV8Value::CreateFunction("__vimpCefPost", new RootMessage(frame)),
+        global->SetValue("__vimpCefPost", CefV8Value::CreateFunction("__vimpCefPost", new RootMessage(frame, known->second.root)),
                          V8_PROPERTY_ATTRIBUTE_DONTENUM);
         CefRefPtr<CefV8Value> result;
         CefRefPtr<CefV8Exception> error;
@@ -162,11 +178,14 @@ public:
             }
             webview.dispatchEvent(new MessageEvent('message', { data }));
           }});
-        })())JS", kRoot, 1, result, error);
+        })())JS", known->second.root, 1, result, error);
+        if (!known->second.script.empty()) context->Eval(known->second.script, known->second.root, 1, result, error);
     }
-    bool OnProcessMessageReceived(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
+    bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                                   CefProcessId source, CefRefPtr<CefProcessMessage> msg) override {
-        if (source != PID_BROWSER || msg->GetName() != kToRoot || !trusted(frame)) return false;
+        const auto known = browsers_.find(browser->GetIdentifier());
+        if (source != PID_BROWSER || msg->GetName() != kToRoot || known == browsers_.end() ||
+            !trusted(frame, known->second.root)) return false;
         auto context = frame->GetV8Context();
         if (!context || !context->Enter()) return false;
         auto fn = context->GetGlobal()->GetValue("__vimpCefDeliver");
@@ -178,6 +197,11 @@ public:
         return true;
     }
 private:
+    struct Known {
+        const char* root;
+        CefString script;
+    };
+    std::map<int, Known> browsers_;  // the page process's main thread
     IMPLEMENT_REFCOUNTING(App);
 };
 
@@ -185,7 +209,9 @@ struct Runtime;
 class Client;
 struct Runtime {
     explicit Runtime(const VimpCefHostOptionsV1& options)
-        : opt(options), width(options.width_dip), height(options.height_dip), scale(options.scale) {}
+        : opt(options), root(root_of(options.kind)), first(options.first_url ? options.first_url : root),
+          script(options.script ? options.script : ""), width(options.width_dip), height(options.height_dip),
+          scale(options.scale) {}
     bool active_locked() const { return active; }
     void deactivate() {
         std::unique_lock<std::shared_mutex> lock(callback_mu);
@@ -205,7 +231,9 @@ struct Runtime {
         }
         close_cv.notify_all();
     }
-    const VimpCefHostOptionsV1 opt;
+    const VimpCefHostOptionsV1 opt;      // its strings are gone after create(): use the copies below
+    const char* const root;
+    const std::string first, script;
     vimp::nui::BgraRect popupRect{};     // shared-texture mode: where the popup goes (UI thread)
     bool popupShown = false;
     std::shared_mutex callback_mu;       // Rust callback barrier, never held while waiting for CEF
@@ -222,6 +250,7 @@ struct Runtime {
     int pointer_x = 0, pointer_y = 0;
     int width, height;
     float scale;
+    std::string load_when_ready;         // asked for before there was a browser
     bool close_when_ready = false, created = false, hidden = false, focused = false;
     std::set<int> open;
     vimp::nui::BgraStaging bgra;
@@ -267,7 +296,7 @@ public:
         const auto& cb = runtime_->opt.callbacks;
         {
             std::shared_lock<std::shared_mutex> lock(runtime_->callback_mu);
-            if (runtime_->active_locked() && cb.request && own_url(req->GetURL())) {
+            if (runtime_->active_locked() && cb.request && own_url(req->GetURL(), runtime_->opt.kind)) {
                 cb.request(cb.user, url.c_str(), method.c_str(), origin.c_str(), range.c_str(),
                            incoming.data(), incoming.size(), all_headers.c_str(), &Reply, this);
             } else {
@@ -275,7 +304,7 @@ public:
             }
         }
         std::lock_guard<std::mutex> l(mu_);
-        if (url == kRoot) headers_.emplace("Content-Security-Policy", "frame-ancestors 'none'");
+        if (url == runtime_->root) headers_.emplace("Content-Security-Policy", "frame-ancestors 'none'");
         if (replied_) return true;
         deferred_ = true;
         immediate = false;  // CEF waits for callback_->Continue() (Reply)
@@ -494,7 +523,8 @@ private:
 
 class Client final : public CefClient, public CefLifeSpanHandler, public CefRenderHandler,
                      public CefRequestHandler, public CefResourceRequestHandler, public CefDisplayHandler,
-                     public CefLoadHandler, public CefContextMenuHandler, public CefPermissionHandler {
+                     public CefLoadHandler, public CefContextMenuHandler, public CefPermissionHandler,
+                     public CefJSDialogHandler, public CefDialogHandler {
 public:
     explicit Client(std::shared_ptr<Runtime> runtime) : runtime_(std::move(runtime)) {}
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -504,6 +534,29 @@ public:
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
     CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
     CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return this; }
+    CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+    CefRefPtr<CefDialogHandler> GetDialogHandler() override { return this; }
+
+    // Nothing opens a window of Windows' over the game: alert, confirm and prompt return at once, and a page that would
+    // rather stay ("Leave site?") goes.
+    bool OnJSDialog(CefRefPtr<CefBrowser>, const CefString&, JSDialogType, const CefString&, const CefString&,
+                    CefRefPtr<CefJSDialogCallback>, bool& suppress) override {
+        suppress = true;
+        return false;
+    }
+    bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser>, const CefString&, bool,
+                              CefRefPtr<CefJSDialogCallback> callback) override {
+        callback->Continue(true, CefString());
+        return true;
+    }
+    // A DUI's mouse is a script's, and the launcher's folders are chosen in its window: no file dialog for either.
+    bool OnFileDialog(CefRefPtr<CefBrowser>, FileDialogMode, const CefString&, const CefString&,
+                      const std::vector<CefString>&, const std::vector<CefString>&, const std::vector<CefString>&,
+                      CefRefPtr<CefFileDialogCallback> callback) override {
+        if (pages()) return false;
+        callback->Cancel();
+        return true;
+    }
 
     // The microphone and the webcam: only a resource's own iframe may ask, and Rust asks the player
     // (cli/src/nui_media.rs). The screen and every other permission prompt are refused.
@@ -545,6 +598,7 @@ public:
             }
             if (runtime_->hidden) b->GetHost()->WasHidden(true);
             if (runtime_->focused) b->GetHost()->SetFocus(true);
+            if (!runtime_->load_when_ready.empty()) b->GetMainFrame()->LoadURL(runtime_->load_when_ready);
             runtime_->state(1);
         } else if (runtime_->close_when_ready) {
             b->GetHost()->CloseBrowser(true);
@@ -564,15 +618,16 @@ public:
     }
     bool OnOpenURLFromTab(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                           const CefString& target, CefRequestHandler::WindowOpenDisposition, bool gesture) override {
-        return ForwardExternal(frame, target, gesture);
+        return ForwardExternal(frame, target, gesture) || !pages();
     }
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame,
                         CefRefPtr<CefRequest> req, bool gesture, bool redirected) override {
         // Do not let a resource run in the trusted root origin, even via a
         // legacy fallback URL or redirect. cfx/personal pages have separate origins.
-        if (frame->IsMain()) return req->GetURL().ToString() != kRoot;
+        if (frame->IsMain()) return req->GetURL().ToString() != runtime_->root && !Leaves(req->GetURL());
+        if (runtime_->opt.kind == VIMP_CEF_LAUNCHER) return true;  // it has no frames
         if (root_site(req->GetURL())) return true;
-        if (gesture && !redirected && resource_document(frame) && !own_url(req->GetURL())) {
+        if (pages() && gesture && !redirected && resource_document(frame) && !own_url(req->GetURL())) {
             ForwardExternal(frame, req->GetURL(), true);
             return true;
         }
@@ -581,7 +636,7 @@ public:
     CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
         CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> req, bool, bool,
         const CefString&, bool& disable_default_handling) override {
-        if (!own_url(req->GetURL())) return nullptr;
+        if (!own_url(req->GetURL(), runtime_->opt.kind)) return nullptr;
         disable_default_handling = true;
         return this;
     }
@@ -595,8 +650,11 @@ public:
         if (runtime_->browser && b->IsSame(runtime_->browser)) runtime_->state(-2);
     }
     void OnLoadEnd(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f, int status) override {
-        if (runtime_->browser && b->IsSame(runtime_->browser) && trusted(f)) {
+        if (!runtime_->browser || !b->IsSame(runtime_->browser) || !f->IsMain()) return;
+        if (trusted(f, runtime_->root)) {
             runtime_->state(status >= 200 && status < 400 ? 2 : -1);
+        } else if (runtime_->opt.kind == VIMP_CEF_DUI && f->GetURL().ToString() != "about:blank") {
+            runtime_->state(3);
         }
     }
     bool OnConsoleMessage(CefRefPtr<CefBrowser> b, cef_log_severity_t level, const CefString& msg,
@@ -610,7 +668,7 @@ public:
     }
     bool OnProcessMessageReceived(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame> f,
                                   CefProcessId source, CefRefPtr<CefProcessMessage> msg) override {
-        if (source != PID_RENDERER || msg->GetName() != kFromRoot || !trusted(f) ||
+        if (source != PID_RENDERER || msg->GetName() != kFromRoot || !trusted(f, runtime_->root) ||
             !runtime_->browser || !b->IsSame(runtime_->browser)) return false;
         const auto data = msg->GetArgumentList()->GetString(0).ToString();
         if (data.size() > kMaxJson) return true;
@@ -683,8 +741,16 @@ private:
             else callback->Cancel();
         });
     }
+    bool pages() const { return runtime_->opt.kind == VIMP_CEF_PAGES; }
+    // The top page goes somewhere else than our root: a DUI's may, where Rust says so.
+    bool Leaves(const CefString& target) {
+        std::shared_lock<std::shared_mutex> lock(runtime_->callback_mu);
+        const auto& cb = runtime_->opt;
+        return cb.kind == VIMP_CEF_DUI && runtime_->active_locked() && cb.navigate &&
+               cb.navigate(cb.callbacks.user, target.ToString().c_str());
+    }
     bool ForwardExternal(CefRefPtr<CefFrame> frame, const CefString& target, bool gesture) {
-        if (!gesture || !resource_document(frame) || own_url(target) || !allowed_external(target)) return false;
+        if (!pages() || !gesture || !resource_document(frame) || own_url(target) || !allowed_external(target)) return false;
         auto dict = CefDictionaryValue::Create();
         dict->SetString("t", "open_url");
         dict->SetString("url", target);
@@ -726,7 +792,10 @@ void Start(const std::shared_ptr<Runtime>& r) {
     CefBrowserSettings settings;
     settings.windowless_frame_rate = std::clamp(r->opt.frame_rate, 1, 240);
     settings.background_color = 0;
-    if (!CefBrowserHost::CreateBrowser(info, new Client(r), kRoot, settings, nullptr, nullptr)) {
+    auto extra = CefDictionaryValue::Create();  // for the page processes (App::OnBrowserCreated)
+    extra->SetInt("kind", r->opt.kind);
+    extra->SetString("script", r->script);
+    if (!CefBrowserHost::CreateBrowser(info, new Client(r), r->first, settings, extra, nullptr)) {
         r->state(-1);
         r->finish();
     }
@@ -769,7 +838,7 @@ struct VimpCefHost {
 };
 namespace {
 VimpCefHost* create(const VimpCefHostOptionsV1* options) {
-    if (!options || !options->callbacks.request ||
+    if (!options || !options->callbacks.request || options->kind < VIMP_CEF_PAGES || options->kind > VIMP_CEF_LAUNCHER ||
         !vimp::nui::viewport_ok(options->width_dip, options->height_dip, options->scale))
         return nullptr;
     auto r = std::make_shared<Runtime>(*options);
@@ -792,7 +861,7 @@ int post_json(VimpCefHost* h, const char* data, size_t size) {
         r->pending_json.fetch_sub(json.size());
         if (!r->browser || r->close_when_ready) return;
         auto frame = r->browser->GetMainFrame();
-        if (!trusted(frame)) return;
+        if (!trusted(frame, r->root)) return;
         auto msg = CefProcessMessage::Create(kToRoot);
         msg->GetArgumentList()->SetString(0, json);
         frame->SendProcessMessage(PID_RENDERER, msg);
@@ -849,6 +918,19 @@ int devtools(VimpCefHost* h) {
 int game(VimpCefHost* h, uint32_t pid) {
     return h && ui([r = h->runtime, pid] { r->game_pid = pid; });
 }
+int load(VimpCefHost* h, const char* url) {
+    return h && url && *url && ui([r = h->runtime, url = std::string(url)] {
+        if (r->close_when_ready) return;
+        if (!r->created) r->load_when_ready = url;
+        else if (const auto frame = r->browser ? r->browser->GetMainFrame() : nullptr) frame->LoadURL(url);
+    });
+}
+int eval(VimpCefHost* h, const char* script, size_t size) {
+    return h && script && size && size <= kMaxJson && ui([r = h->runtime, script = std::string(script, size)] {
+        if (!r->browser || r->close_when_ready) return;
+        if (const auto frame = r->browser->GetMainFrame()) frame->ExecuteJavaScript(script, "", 0);
+    });
+}
 int close(VimpCefHost* h) {
     if (!h || CefCurrentlyOn(TID_UI)) return 0;
     auto r = h->runtime;
@@ -874,7 +956,7 @@ int close(VimpCefHost* h) {
 CefRefPtr<CefApp> VimpCefApp() { return new App(); }
 const VimpCefApiV1* VimpCefApi() {
     static const VimpCefApiV1 api{VIMP_CEF_ABI_V1, sizeof(VimpCefApiV1),
-                                 create, post_json, resize, hidden, focus, input, devtools, close, game};
+                                 create, post_json, resize, hidden, focus, input, devtools, close, game, load, eval};
     return &api;
 }
 
