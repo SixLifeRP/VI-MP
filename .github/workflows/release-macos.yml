@@ -59,9 +59,12 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: brew install mingw-w64
+      - name: Get the official CEF build (Chromium for servers' pages)
+        run: sh launcher/macos/nui/fetch-cef.sh "$RUNNER_TEMP/cef-sdk"
       - name: Build, check and package the universal launcher
         env:
           VIMP_MACOS_WITH_NUI: '1'
+          VIMP_MACOS_CEF_SDK: ${{ runner.temp }}/cef-sdk
         run: |
           bash tools/package-macos-launcher.sh "$RUNNER_TEMP/mac-release"
           cd "$RUNNER_TEMP/mac-release"
@@ -78,13 +81,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd "$RUNNER_TEMP/mac-release"
+          # The app downloads this Chromium from the release, so it goes up first.
+          gh release upload "$TAG" VI-MP-chromium-*-macos-arm64.zip --clobber
           gh release upload "$TAG" "$APP_ZIP" --clobber
           gh release view "$TAG" --json body --jq .body > old.md
           grep -v '^SHA-256 of the Mac app: ' old.md > notes.md || true
           if ! grep -q '^\*\*Mac (experimental):\*\*' notes.md; then
             {
               echo
-              echo "**Mac (experimental):** \`$APP_ZIP\` is the VI:MP launcher for macOS 13 or newer. To play you need an Apple silicon Mac, VODKA or WinMac already installed, and your own copy of the game; the launcher asks before it downloads the VI:MP client. On an Intel Mac it only shows the server list. Apple has not notarized the app, so macOS blocks it the first time: open it once, then go to System Settings > Privacy & Security and choose Open Anyway."
+              echo "**Mac (experimental):** \`$APP_ZIP\` is the VI:MP launcher for macOS 13 or newer. To play you need an Apple silicon Mac, VODKA or WinMac already installed, and your own copy of the game; the launcher asks before it downloads the VI:MP client, and gets Chromium for servers' pages by itself (about 155 MB, once). On an Intel Mac it only shows the server list. Apple has not notarized the app, so macOS blocks it the first time: open it once, then go to System Settings > Privacy & Security and choose Open Anyway."
               echo
             } >> notes.md
           fi

@@ -23,28 +23,31 @@ case "$nui_mode" in 0|1|auto) ;; *) echo "VIMP_MACOS_WITH_NUI must be 0, 1 or au
 case "$make_dmg" in 0|1) ;; *) echo "VIMP_MACOS_DMG must be 0 or 1." >&2; exit 1 ;; esac
 src="$root/launcher/macos"
 external_nui=${VIMP_MACOS_NUI_DIRECTORY:-}
+framework="Chromium Embedded Framework.framework"
+export VIMP_MACOS_CEF_SDK="${VIMP_MACOS_CEF_SDK:-$src/nui/build/cef-sdk}"
 build_nui=0
 if [[ "$nui_mode" != 0 && -n "$external_nui" ]]; then
   if [[ ! -d "$external_nui" || -L "$external_nui" ]]; then
     echo "The supplied native NUI directory must exist and cannot be a symlink." >&2
     exit 1
   fi
-  for part in vimp-nui-host vimp-nui-mac.exe page.js; do
+  for part in vimp-nui-host.app/Contents/MacOS/vimp-nui-host vimp-nui-mac.exe cef-version.txt \
+      "$framework/Versions/A/Chromium Embedded Framework"; do
     if [[ ! -s "$external_nui/$part" || ! -f "$external_nui/$part" || -L "$external_nui/$part" ]]; then
       echo "The supplied native NUI directory lacks a regular, nonempty $part file." >&2
       exit 1
     fi
   done
-  if [[ ! -x "$external_nui/vimp-nui-host" ]]; then
+  if [[ ! -x "$external_nui/vimp-nui-host.app/Contents/MacOS/vimp-nui-host" ]]; then
     echo "The supplied native NUI host is not executable." >&2
     exit 1
   fi
   build_nui=1
-elif [[ "$nui_mode" != 0 && -f "$src/nui/build.sh" ]] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
-  # No folder supplied: build the helpers of launcher/macos/nui with tools that are already here.
+elif [[ "$nui_mode" != 0 && -s "$VIMP_MACOS_CEF_SDK/vimp-cef-version.txt" ]] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  # No folder supplied: build the helpers of launcher/macos/nui with what is already here.
   build_nui=1
 elif [[ "$nui_mode" == 1 ]]; then
-  echo "A Play-enabled preview requires x86_64-w64-mingw32-gcc for launcher/macos/nui, or compatible helpers in VIMP_MACOS_NUI_DIRECTORY." >&2
+  echo "A Play-enabled preview requires x86_64-w64-mingw32-gcc and the CEF SDK (sh launcher/macos/nui/fetch-cef.sh downloads it), or compatible helpers in VIMP_MACOS_NUI_DIRECTORY." >&2
   exit 1
 fi
 file_sha256() {
@@ -130,10 +133,21 @@ if [[ -f "$src/ClientUpdater.swift" || -f "$src/ClientUpdaterTests.swift" ]]; th
   launcher_sources+=("$src/ClientUpdater.swift")
   launcher_flags+=(-lz)
 fi
+xcrun swiftc -sdk "$sdk" "$src/ClientUpdater.swift" "$src/Chromium.swift" "$src/ChromiumTests.swift" -lz -o "$tmp/chromium-tests"
+"$tmp/chromium-tests"
+launcher_sources+=("$src/Chromium.swift")
 launcher_sources+=("$src/main.swift")
-# The page host's own offline tests: hidden WebKit and loopback only, no Win64 toolchain, no game.
-if [[ "$nui_mode" != 0 && -f "$src/nui/test.sh" ]]; then
-  sh "$src/nui/test.sh" "$tmp"
+# The page host and its Chromium, and their own offline tests: hidden pages and loopback only, no game.
+if [[ "$build_nui" == 1 ]]; then
+  if [[ -z "$external_nui" ]]; then
+    sh "$src/nui/build.sh" "$tmp/nui"
+    external_nui="$tmp/nui"
+  fi
+  if [[ $(uname -m) == arm64 ]]; then
+    sh "$src/nui/test.sh" "$external_nui" "$tmp"
+  else
+    echo "The page host is for Apple silicon: its tests cannot run on this Mac and were skipped."
+  fi
 fi
 for arch in arm64 x86_64; do
   xcrun swiftc "${launcher_flags[@]}" -target "$arch-apple-macos13.0" \
@@ -150,18 +164,26 @@ verify_archs() {
 }
 verify_archs "$bin"
 
-# Optional external native NUI binaries: the launcher itself is built entirely from this repository.
 nui="$app/Contents/Resources/nui"
+chromium_zip=""
 if [[ "$build_nui" == 1 ]]; then
-  if [[ -z "$external_nui" ]]; then
-    sh "$src/nui/build.sh" "$tmp/nui"
-    external_nui="$tmp/nui"
-  fi
   mkdir -p "$nui"
-  for name in vimp-nui-host vimp-nui-mac.exe page.js; do
-    [[ -s "$external_nui/$name" ]] || { echo "The native NUI helpers lack $name." >&2; exit 1; }
-    cp "$external_nui/$name" "$nui/$name"
-  done
+  ditto "$external_nui/vimp-nui-host.app" "$nui/vimp-nui-host.app"
+  cp "$external_nui/vimp-nui-mac.exe" "$nui/vimp-nui-mac.exe"
+  # Chromium goes in a zip of its own, which the launcher downloads: the app only says which one (Chromium.swift).
+  # Its times are fixed, so that a release built again gets the same zip.
+  chromium_version=$(cat "$external_nui/cef-version.txt")
+  [[ "$chromium_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Odd Chromium version: $chromium_version" >&2; exit 1; }
+  chromium_zip="VI-MP-chromium-$chromium_version-macos-arm64.zip"
+  mkdir "$tmp/chromium" "$tmp/chromium-check"
+  ditto "$external_nui/$framework" "$tmp/chromium/$framework"
+  TZ=UTC find "$tmp/chromium" -exec touch -h -t 202001010000 {} +
+  (cd "$tmp/chromium" && find "$framework" -print | LC_ALL=C sort | env -u ZIP -u ZIPOPT TZ=UTC zip -X -q -y -9 "$tmp/$chromium_zip" -@)
+  ditto -x -k "$tmp/$chromium_zip" "$tmp/chromium-check"
+  codesign --verify --strict "$tmp/chromium-check/$framework"
+  rm -rf "$tmp/chromium" "$tmp/chromium-check"
+  printf 'version=%s\nasset=%s\nsize=%s\nsha256=%s\n' "$chromium_version" "$chromium_zip" \
+    "$(stat -f %z "$tmp/$chromium_zip")" "$(file_sha256 "$tmp/$chromium_zip")" > "$nui/chromium.txt"
 else
   echo "Native NUI not bundled; this package can browse servers but cannot start the game."
 fi
@@ -173,11 +195,14 @@ verify_nui() {
     return
   fi
   [[ -d "$path" ]] || { echo "Expected native NUI files inside the app." >&2; return 1; }
-  [[ $(xcrun lipo -archs "$path/vimp-nui-host") == arm64 ]] || { echo "Native NUI host is not arm64." >&2; return 1; }
+  [[ $(xcrun lipo -archs "$path/vimp-nui-host.app/Contents/MacOS/vimp-nui-host") == arm64 ]] || { echo "Native NUI host is not arm64." >&2; return 1; }
   file -b "$path/vimp-nui-mac.exe" | grep -Eq '^PE32\+.*(x86-64|x86_64)' || {
     echo "Native NUI bridge is not Win64 x86-64." >&2; return 1;
   }
-  [[ -s "$path/page.js" ]]
+  [[ -s "$path/vimp-nui-host.app/Contents/Resources/page.js" && -s "$path/chromium.txt" ]] || {
+    echo "Native NUI lacks page.js or chromium.txt." >&2; return 1;
+  }
+  codesign --verify --deep --strict "$path/vimp-nui-host.app"
 }
 
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE.txt"
@@ -261,9 +286,7 @@ if [[ -n ${VIMP_MACOS_SIGN_IDENTITY:-} && -n ${VIMP_MACOS_NOTARY_PROFILE:-} ]]; 
     echo "A Developer ID Application signing identity is required." >&2
     exit 1
   fi
-  if [[ -d "$nui" ]]; then
-    codesign --force --options runtime --timestamp --sign "$VIMP_MACOS_SIGN_IDENTITY" "$nui/vimp-nui-host"
-  fi
+  # build-host.sh signed the page host and Chromium with this identity; Chromium only loads into a host of the same one.
   codesign --force --options runtime --timestamp --sign "$VIMP_MACOS_SIGN_IDENTITY" "$app"
   ditto -c -k --sequesterRsrc --keepParent "$app" "$tmp/notarize.zip"
   notary_args=(--keychain-profile "$VIMP_MACOS_NOTARY_PROFILE")
@@ -278,9 +301,6 @@ elif [[ -n ${VIMP_MACOS_SIGN_IDENTITY:-} || -n ${VIMP_MACOS_NOTARY_PROFILE:-} ]]
   echo "Provide both signing identity and notary profile, or neither for a development preview." >&2
   exit 1
 else
-  if [[ -d "$nui" ]]; then
-    codesign --force --timestamp=none --sign - "$nui/vimp-nui-host"
-  fi
   codesign --force --timestamp=none --sign - "$app"
   if [[ -n "$play_client_version" ]]; then
     name="$name-client-v$play_client_version"
@@ -313,11 +333,11 @@ if [[ -n "$client" ]]; then
   done
 fi
 if [[ "$build_nui" == 1 ]]; then
-  codesign --verify --strict "$tmp/check/VI-MP.app/Contents/Resources/nui/vimp-nui-host"
   diff -qr "$nui" "$tmp/check/VI-MP.app/Contents/Resources/nui"
 fi
 
 artifacts=("$name.zip")
+if [[ -n "$chromium_zip" ]]; then artifacts+=("$chromium_zip"); fi
 if [[ "$make_dmg" == 1 ]]; then
   if [[ "$name" != *-preview ]]; then
     echo "The optional DMG is only supported for ad-hoc development previews." >&2

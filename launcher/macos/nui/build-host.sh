@@ -116,4 +116,6 @@ for item in "$name.app" "$framework"; do
     rm -rf "${out:?}/$item"
     mv "$work/$item" "$out/$item"
 done
+# The version the launcher knows it by: CEF's own three numbers, as on Windows.
+sed 's/+.*//' "$sdk/vimp-cef-version.txt" > "$out/cef-version.txt"
 printf 'Built %s\n' "$out"

@@ -27,7 +27,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/cache@v4
-        if: matrix.part == 'host'
         with:
           path: ${{ runner.temp }}/cef-sdk
           key: mac-cef2-${{ hashFiles('launcher/macos/nui/fetch-cef.sh') }}
@@ -50,9 +49,17 @@ jobs:
             sips -s format jpeg -s formatOptions 70 "$f" --out small.jpg >/dev/null
             echo "PICTURE $f $(base64 -i small.jpg | tr -d '\n')"
           done
-      - name: The launcher's Chromium download
+      - name: The launcher, its tests and its package
         if: matrix.part == 'launcher'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          VIMP_MACOS_WITH_NUI: '1'
+          VIMP_MACOS_CEF_SDK: ${{ runner.temp }}/cef-sdk
         run: |
           s=launcher/macos
           xcrun swiftc $s/ClientUpdater.swift $s/Chromium.swift $s/ChromiumTests.swift -lz -o "$RUNNER_TEMP/chromium-tests" && "$RUNNER_TEMP/chromium-tests"
-          xcrun swiftc $s/ClientUpdater.swift $s/ClientUpdaterTests.swift -lz -o "$RUNNER_TEMP/updater-tests" && "$RUNNER_TEMP/updater-tests"
+          sh $s/nui/fetch-cef.sh "$RUNNER_TEMP/cef-sdk"
+          brew install -q mingw-w64
+          bash tools/package-macos-launcher.sh "$RUNNER_TEMP/out"
+          ls -l "$RUNNER_TEMP/out"; cat "$RUNNER_TEMP/out/SHA256SUMS.txt"

@@ -123,6 +123,10 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
     private var managedClient: ClientUpdater.Installation?
     private var clientUpdating = false
     private var clientLoading = true
+    private lazy var chromium: Chromium? = nuiDirectory.flatMap { directory in
+        (Bundle.main.infoDictionary?["VIMPReleaseVersion"] as? String).flatMap { Chromium(package: directory, release: $0) }
+    }
+    private var chromiumPercent: Int?  // of its download, while it runs
 
     private struct PlayIssue: Equatable {
         let id: String
@@ -185,6 +189,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         case "ready":
             state(); refresh()
             Task { [weak self] in await self?.loadClient() }
+            getChromium()
         case "refresh": refresh()
         case "mac_play": play(string("id"), password: string("password"))
         case "mac_fps":
@@ -200,6 +205,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
             if pickRuntime() != nil { playIssue = nil }
             state()
         case "mac_client_update": checkClientUpdate()
+        case "mac_chromium": getChromium()
         case "mac_client_source":
             guard !clientLoading, !clientUpdating, playProcess == nil, playPreparation == nil else { return }
             let source = string("source")
@@ -322,6 +328,30 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         defer { clientLoading = false; state() }
         if let installed = try? await clientUpdater.current(), MacPlay.clientPresent(installed.directory) {
             managedClient = installed
+        }
+    }
+
+    /// Servers' pages need Chromium: it comes by itself when the launcher opens, once for every version of Chromium.
+    private func getChromium() {
+        guard supportsPlay, let chromium, chromium.installed == nil, chromiumPercent == nil else { return }
+        chromiumPercent = 0
+        state()
+        Task { [weak self] in
+            do {
+                try await chromium.install { bytes in
+                    let percent = min(99, Int(bytes * 100 / chromium.wanted.size))
+                    Task { @MainActor [weak self] in
+                        guard let self, let shown = chromiumPercent, percent > shown else { return }
+                        chromiumPercent = percent
+                        state()
+                    }
+                }
+            } catch {
+                NSLog("VI-MP: Chromium: %@", String(describing: error))
+                self?.tell("bad", "mac.chromium_failed")
+            }
+            self?.chromiumPercent = nil
+            self?.state()
         }
     }
 
@@ -457,6 +487,10 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         guard !clientLoading, !clientUpdating else { return tell("info", "mac.update_wait") }
         guard supportsPlayArchitecture else { return tell("bad", "mac.play_unavailable") }
         guard let nuiDirectory else { return tell("bad", "mac.browse_only") }
+        guard let framework = chromium?.installed else {
+            getChromium()
+            return tell("info", "mac.chromium_needed")
+        }
         let row = servers.first { $0.address == id }
         guard row != nil || manual[id] != nil || favorites[id] != nil,
               ServerAddress.make(host: id, port: "") == id, let client = playClient else {
@@ -505,7 +539,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                 guard playPreparation == token else { return }
                 errorKey = "mac.play_nui_failed"
                 host = try await Task.detached {
-                    try MacNUIHost.start(directory: nuiDirectory,
+                    try MacNUIHost.start(directory: nuiDirectory, chromium: framework,
                                          modsDirectory: folder.appendingPathComponent("mods", isDirectory: true),
                                          program: MacPlay.sessionProgram(folder),
                                          logURL: folder.appendingPathComponent("nui-host.log"))
@@ -729,6 +763,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
                        "macCanChooseSource": supportsPlay && bundledClient != nil && verifiedManagedClient != nil,
                        "macPlayIssue": playIssue.map { $0.json as Any } ?? NSNull(),
                        "macClientVersion": playClientVersion.map { $0 as Any } ?? NSNull(), "macClientUpdating": clientLoading || clientUpdating,
+                       "macChromium": !supportsPlay || chromium?.installed != nil ? NSNull() as Any : ["percent": chromiumPercent.map { $0 as Any } ?? NSNull()],
                        "macRuntime": runtimeName, "macRuntimeGraphics": savedRuntime?.kind != .winmac,
                        "macFPS": options.frameRate.rawValue, "macDisplay": options.display.rawValue,
                        "macMetalFX": options.useMetalFX,

@@ -533,7 +533,7 @@
   // Connect: while the game starts it says so and waits, with a bar that moves; on the server you play on, "In game".
   // On a Mac: a server of the public list, or one the player added or starred. Only the list says whether it is locked.
   const macKnown = (s) => !!(s && (s.listed || s.manual || s.fav));
-  const macCanPlay = (s) => !!(st.info?.macPlay && !st.info.macClientUpdating && macKnown(s) && !(s.slots > 0 && s.players >= s.slots));
+  const macCanPlay = (s) => !!(st.info?.macPlay && !st.info.macClientUpdating && !st.info.macChromium && macKnown(s) && !(s.slots > 0 && s.players >= s.slots));
   function connectButton(s, can) {
     if (mac && st.info?.macClientUpdating) {
       return `<div class="connect no" aria-disabled="true"><span>${esc(t('mac.update_wait'))}</span></div>`;
@@ -544,6 +544,12 @@
       }
       const key = st.info?.macBrowseOnly ? 'mac.browse_only' : st.info?.macSupported ? 'mac.play_unavailable' : 'mac.play';
       return `<div class="connect no" aria-disabled="true"><span>${esc(t(key))}</span></div>`;
+    }
+    if (mac && st.info.macChromium) {  // servers' pages need it; the launcher downloads it when it opens
+      const { percent } = st.info.macChromium;
+      return percent == null
+        ? `<button type="button" class="connect mac-action" data-mac-chromium><span>${esc(t('mac.chromium_retry'))}</span></button>`
+        : `<div class="connect no busy" aria-disabled="true" title="${esc(t('mac.chromium_hint'))}"><span>${esc(t('mac.chromium_wait', { percent }))}</span></div>`;
     }
     if (mac) can = macCanPlay(s) && !st.session;
     if (starting()) return `<div class="connect no busy" id="connect" title="${esc(t('session.starting.hint'))}"><span>${esc(t('session.starting.btn'))}</span></div>`;
@@ -1957,6 +1963,7 @@
     const macCandidate = mac && tg.closest('[data-mac-server-update]');
     if (macCandidate) return send({ cmd: 'mac_server_update', id: macCandidate.dataset.macServerUpdate });
     if (mac && tg.closest('[data-mac-runtime]')) return send({ cmd: 'mac_runtime' });
+    if (mac && tg.closest('[data-mac-chromium]')) return send({ cmd: 'mac_chromium' });
     if (mac && tg.closest('[data-mac-update]')) return send({ cmd: 'mac_client_update' });
     if (tg.closest('#connect')) return connect();
     if (tg.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
