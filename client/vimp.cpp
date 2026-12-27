@@ -11083,11 +11083,12 @@ void streamTick() {
 }
 
 // Every frame: the crouch button's taps (IS_CONTROL_JUST_PRESSED, INPUT_DUCK) and the sprint button, for duckWatch.
-// The first crouch tap, the first climb and the first cover press (or start of the cover task) of the session also
-// start the task probe for 20 s ("tasks:" in the log, actionprobe.h), so a game shows which of the
+// The first crouch tap, the first climb and the first three cover presses on foot (or starts of the cover task) of the session
+// also start the task probe for 20 s ("tasks:" in the log, actionprobe.h), so a game shows which of the
 // game's tasks a crouch, a climb and cover are.
 // The cover button: INPUT_COVER, the joaat of V's name as the others here; whether this build answers to it is not known
-// yet: "cover:" lines say when it was read and whether the cover task (413) ran 600 ms later.
+// yet: "cover:" lines say when it was read and whether the cover task (413) ran 600 ms later. On foot only: in a car the
+// button does something else, and 112 of 147 presses in the logs of real players were there, so the one probe was spent in a car.
 bool guardedJustPressed(Hash action, bool& out) {
     __try {
         out = PAD::IS_CONTROL_JUST_PRESSED(0, action) != 0;
@@ -11097,7 +11098,8 @@ bool guardedJustPressed(Hash action, bool& out) {
 void inputFrame(Ped me, uint64_t now) {
     static const Hash kDuck = static_cast<Hash>(joaatName("INPUT_DUCK")), kSprint = static_cast<Hash>(joaatName("INPUT_SPRINT"));
     static const Hash kCover = static_cast<Hash>(joaatName("INPUT_COVER"));
-    static bool broken = false, probedDuck = false, probedClimb = false, probedCover = false;
+    static bool broken = false, probedDuck = false, probedClimb = false;
+    static int probedCover = 0;
     static uint64_t coverPressAt = 0;
     static int coverLines = 0;
     if (broken || !entity_view::exists(me)) return;
@@ -11112,6 +11114,7 @@ void inputFrame(Ped me, uint64_t now) {
     if (tap) ++g_duckTaps;
     bool coverTap = false;
     guardedJustPressed(kCover, coverTap);
+    if (coverTap && pedread::read(me, pedread::State::in_any_vehicle)) coverTap = false;
     if (coverTap && coverLines < 20) coverPressAt = now;
     if (coverPressAt && now - coverPressAt >= 600) {
         coverPressAt = 0;
@@ -11122,9 +11125,9 @@ void inputFrame(Ped me, uint64_t now) {
              coverLines == 20 ? " (last such line)" : "");
     }
     if (actionprobe::g.until) return;
-    if ((coverTap || g_ourCover) && !probedCover) {
-        probedCover = true;
-        actionprobe::start(20, coverTap ? "the first cover press" : "the cover task starting", false);
+    if ((coverTap || g_ourCover) && probedCover < 3) {
+        ++probedCover;
+        actionprobe::start(20, coverTap ? "a cover press on foot" : "the cover task starting", false);
         return;
     }
     if (tap && !probedDuck) {

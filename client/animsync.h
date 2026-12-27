@@ -394,8 +394,10 @@ void airRead(Ped me, bool& inAir, bool& ragdoll) {
 // Cover. This build has no "in cover" native: IS_PED_GOING_INTO_COVER and IS_PED_AIMING_FROM_COVER are
 // stubs that always answer 0 (game+0x4BD06E0, game+0x4BCFC10). TASK_PUT_PED_DIRECTLY_INTO_COVER, TASK_ENTER_COVER and
 // _TASK_PUT_PED_DIRECTLY_INTO_COVER_FROM_COORDS all build task type 0x19D = 413 (ctor game+0x3AD6610, the type at +0xD0
-// as the jump task's 439, which GET_IS_TASK_ACTIVE reads). Whether a player's own cover runs that task too is not known
-// yet: "cover:" lines and the task probe on the first cover press say so.
+// as the jump task's 439, which GET_IS_TASK_ACTIVE reads). A player's own cover seems not to run it: besides those natives only
+// the combat task (341, its subtask made at game+0x57DE9B0) makes one, the task of a player on foot (14) makes none, and in the
+// logs of real players it ran after 0 of 35 presses on foot. What runs instead is not known: "cover:" lines and the task probe on a
+// cover press on foot are there to say so.
 constexpr int kCoverTask = 0x19D;
 bool g_ourCover = false;  // our ped's cover task runs (sent as motion 9)
 bool guardedInCover(Ped p, bool& out) {
