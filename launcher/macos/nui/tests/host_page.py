@@ -72,7 +72,7 @@ class Run:
         self.before = set(ps())
         self.log = (self.dir / 'host.log').open('wb')
         env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
-        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir), **more)
+        env.update({'VIMP_NUI_MAC_TOKEN': token, 'VIMP_NUI_MAC_TEST': '1', 'VIMP_NUI_MAC_DEBUG_DIR': str(self.dir), **more})
         t = time.time()
         self.proc = subprocess.Popen([build / 'vimp-nui-host.app/Contents/MacOS/vimp-nui-host'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         assert select.select([self.proc.stdout], [], [], 40)[0], 'the host did not start'
