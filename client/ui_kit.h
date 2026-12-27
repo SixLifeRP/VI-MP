@@ -105,7 +105,16 @@ inline std::string upper(const std::string& s) {
     return narrow(w);
 }
 
-// The fonts are RCDATA 101.. in this module (ui_fonts.rc), in this order.
+// The fonts are RCDATA 101.. in this module (ui_fonts.rc), in the order of Font. Their bytes, for a page (uifeed.h).
+inline std::string fontFile(Font font) {
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&fontFile), &self);
+    HRSRC r = FindResourceW(self, MAKEINTRESOURCEW(101 + font), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+    HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+    return g ? std::string(static_cast<const char*>(LockResource(g)), SizeofResource(self, r)) : std::string();
+}
+
 inline bool init() {
     if (g_ready || g_failed) return g_ready;
     g_failed = true;
@@ -906,16 +915,16 @@ struct LostView {
     float frac = 1.0f;       // the time left, 1 to 0 (the bar)
     bool dropped = false;    // the countdown ran out: disconnected
     bool chosen = false;     // dropped because the player left (the pause menu's Disconnect)
+    std::string title() const { return dropped ? "DISCONNECTED" : "CONNECTION LOST"; }
+    std::string text() const {
+        if (dropped && chosen) return "You left " + server + ". Pick a server to play on again.";
+        if (dropped) return server + " stopped answering. Join again from the launcher.";
+        return "No answer from " + server + ". Disconnecting in " + std::to_string(left) + " s unless it comes back.";
+    }
 };
 
 inline void lostBox(const LostView& v) {
-    const std::string title = v.dropped ? "DISCONNECTED" : "CONNECTION LOST";
-    const std::string line = v.dropped && v.chosen
-        ? "You left " + v.server + ". Pick a server to play on again."
-        : v.dropped
-        ? v.server + " stopped answering. Join again from the launcher."
-        : "No answer from " + v.server + ". " + std::string("Disconnecting") + " in " +
-              std::to_string(v.left) + " s unless it comes back.";
+    const std::string title = v.title(), line = v.text();
     const float tSize = u(30), lSize = u(21), pad = u(26), edge = u(8);
     const float wide = std::max(measure(title, tSize, XBOLD, 40), measure(line, lSize, SEMI, 15)) + 2 * pad + edge;
     const float h = u(132), x = std::round((W - wide) / 2), y = std::round(H * 0.22f);
@@ -934,13 +943,15 @@ inline void lostBox(const LostView& v) {
 }
 
 // Notices, top left: a slanted coloured edge and a dark plate. `strong` (a name) goes first, heavier.
-struct Notice { std::string strong, rest; uint32_t colour; uint64_t born; };
+struct Notice { std::string strong, rest; uint32_t colour; uint64_t born; uint64_t seq = 0; };  // seq: counts them (uifeed.h)
 inline std::deque<Notice> g_notices;
 constexpr uint64_t kNoticeMs = 5000, kNoticeFade = 400;
 
+inline uint64_t g_noticeSeq = 0;
+
 inline void notify(const std::string& strong, const std::string& rest, uint32_t colour) {
     if (g_notices.size() >= 5) g_notices.pop_front();
-    g_notices.push_back({strong, rest, colour, g_now});
+    g_notices.push_back({strong, rest, colour, g_now, ++g_noticeSeq});
 }
 
 inline void notices() {
@@ -974,8 +985,10 @@ struct ChatLine {
     // chatBox's rows for this line, kept until the width or the size changes.
     std::vector<std::string> rows;
     float rowsW = -1, rowsSize = -1;
+    uint64_t seq = 0;        // counts the lines (uifeed.h)
 };
 inline std::deque<ChatLine> g_chat;
+inline uint64_t g_chatSeq = 0, g_chatCleared = 0;  // the last line's; how often the player cleared them
 constexpr uint64_t kChatMs = 14000;
 constexpr size_t kChatKept = 200;  // lines kept to scroll back through (40 before)
 
@@ -995,7 +1008,13 @@ inline std::string clockStamp() {
 inline void chatPush(ChatLine l) {
     while (g_chat.size() >= kChatKept) g_chat.pop_front();
     l.stamp = clockStamp();
+    l.seq = ++g_chatSeq;
     g_chat.push_back(std::move(l));
+}
+
+inline void chatClear() {
+    g_chat.clear();
+    ++g_chatCleared;
 }
 
 inline void chatLine(const std::string& name, const std::string& body, uint32_t colour) {

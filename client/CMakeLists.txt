@@ -129,6 +129,19 @@ embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/profiler.html" profiler_ht
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/js_api.js" js_api_js kJsApi)
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/js_client.js" js_client_js kJsClient)
 embed_text("${CMAKE_CURRENT_SOURCE_DIR}/joincard.html" joincard_html kJoinCardHtml)
+# The pages of VI:MP's interface (uipages.h): the HUD's is ours; the chat's and the player list's are the default
+# resources' own, built in for a server whose copies are older than their pages.
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/hud.html" hud_html kHudHtml)
+set(DEFAULT_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/../server-data/resources")
+if(NOT EXISTS "${DEFAULT_RESOURCES}/chat/html/index.html")
+  message(FATAL_ERROR "server-data/ is empty or old: run git submodule update --init")
+endif()
+embed_text("${DEFAULT_RESOURCES}/chat/html/index.html" chat_page_html kChatPageHtml)
+embed_text("${DEFAULT_RESOURCES}/chat/html/style.css" chat_page_css kChatPageCss)
+embed_text("${DEFAULT_RESOURCES}/chat/html/app.js" chat_page_js kChatPageJs)
+embed_text("${DEFAULT_RESOURCES}/playerlist/html/index.html" players_page_html kPlayersPageHtml)
+embed_text("${DEFAULT_RESOURCES}/playerlist/html/style.css" players_page_css kPlayersPageCss)
+embed_text("${DEFAULT_RESOURCES}/playerlist/html/app.js" players_page_js kPlayersPageJs)
 
 option(VIMP_JS "Build vimp.dll with JavaScript for client scripts (V8)" OFF)
 set(V8_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/v8" CACHE PATH "V8 13.0 folder (tools/fetch-v8.ps1)")
@@ -316,6 +329,10 @@ target_compile_options(loadscreen_test PRIVATE /W4 /EHsc /utf-8)
 # joincard_test: joincard.h (the card of presentCard: its pieces, the answer, what comes late), no game.
 add_executable(joincard_test joincard_test.cpp)
 target_compile_options(joincard_test PRIVATE /W4 /EHsc /utf-8)
+
+# uipages_test: uipages.h (which page draws each part of the interface, and what it is told), no game.
+add_executable(uipages_test uipages_test.cpp)
+target_compile_options(uipages_test PRIVATE /W4 /EHsc /utf-8)
 
 # sessionseal_test: sessionseal.h (X25519, HMAC-SHA256, the session key and the wrapped file key), no game.
 add_executable(sessionseal_test sessionseal_test.cpp)

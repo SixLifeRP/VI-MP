@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VI:MP</title>
+<!--
+  VI:MP's own page over the game: the notices (top left), the connection badge (bottom left) and the connection-lost
+  box. No server can change or replace it (client/uipages.h). What it is told is in docs/UI.md; words only ever go in as
+  text. Nothing here repeats by itself but the badge's dot while there is no connection, in steps.
+-->
+<style>
+@font-face { font-family: Barlow; font-weight: 600; src: url(fonts/BarlowCondensed-SemiBold.ttf); }
+@font-face { font-family: Barlow; font-weight: 700; src: url(fonts/BarlowCondensed-Bold.ttf); }
+@font-face { font-family: Barlow; font-weight: 800; src: url(fonts/BarlowCondensed-ExtraBold.ttf); }
+@font-face { font-family: Barlow; font-weight: 900; font-style: italic; src: url(fonts/BarlowCondensed-BlackItalic.ttf); }
+:root {
+  --night0: #0b0914; --sand: #fff3e4; --mist: #a99fc2; --mist2: #6f668c; --ok: #3ee0a1; --warn: #ffc247; --danger: #ff5a3c;
+  --scale: 1; --lift: 0; --u: calc(100vh / 1080 * var(--scale));
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+body { font: 600 calc(19 * var(--u)) / 1.2 Barlow, sans-serif; letter-spacing: .02em; color: var(--sand); user-select: none; }
+
+#notices { position: absolute; left: calc(24 * var(--u)); top: calc(40 * var(--u)); display: flex; flex-direction: column; align-items: flex-start; gap: calc(6 * var(--u)); }
+.notice { position: relative; height: calc(38 * var(--u)); padding: 0 calc(24 * var(--u)) 0 calc(20 * var(--u)); font-size: calc(21 * var(--u)); line-height: calc(38 * var(--u)); letter-spacing: .015em; white-space: nowrap; animation: in .15s linear; transition: opacity .4s linear; }
+.notice::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 calc(3.5 * var(--u)); background: color-mix(in srgb, var(--night0) 84%, transparent); clip-path: polygon(0 0, 100% 0, calc(100% - 8 * var(--u)) 100%, 0 100%); }
+.notice::after { content: ""; position: absolute; left: 0; top: 0; width: calc(7 * var(--u)); height: 100%; background: var(--edge); transform: skewX(-12deg); }
+.notice b { font-weight: 800; }
+.notice:not(:first-child) { opacity: .8; }
+.notice.gone { opacity: 0; }
+@keyframes in { from { opacity: 0; } }
+
+/* --lift: the game's minimap is up, bottom left, under it. */
+#status { position: absolute; left: calc(24 * var(--u)); bottom: calc((24 + var(--lift)) * var(--u)); transition: bottom .15s linear; }
+#said { width: max-content; max-width: min(calc(788 * var(--u)), calc(100vw - 48 * var(--u))); margin-bottom: calc(6 * var(--u)); padding: calc(6 * var(--u)) calc(14 * var(--u)); background: color-mix(in srgb, var(--night0) 86%, transparent); line-height: calc(27 * var(--u)); white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+#badge { display: flex; width: max-content; height: calc(40 * var(--u)); line-height: calc(40 * var(--u)); white-space: nowrap; }
+#logo { flex: none; padding: 0 calc(18.5 * var(--u)) 0 calc(11 * var(--u)); background: var(--sand); color: var(--night0); font: italic 900 calc(26 * var(--u)) / calc(39 * var(--u)) Barlow, sans-serif; letter-spacing: 0; clip-path: polygon(0 0, 100% 0, calc(100% - 8.5 * var(--u)) 100%, 0 100%); }
+#logo i { display: inline-block; width: .17em; height: .49em; margin: 0 .11em 0 .1em; transform: skewX(-12deg); background: linear-gradient(currentColor 35%, transparent 35% 65%, currentColor 65%); vertical-align: -.02em; }
+#facts { display: flex; align-items: center; gap: calc(14 * var(--u)); margin-left: calc(-8.5 * var(--u)); padding: 0 calc(16 * var(--u)) 0 calc(20.5 * var(--u)); background: color-mix(in srgb, var(--night0) 86%, transparent); clip-path: polygon(calc(8.5 * var(--u)) 0, 100% 0, 100% 100%, 0 100%); }
+#dot { width: calc(9 * var(--u)); height: calc(9 * var(--u)); transform: skewX(-12deg); }
+#badge.waiting #dot { animation: wait 1.6s steps(8) infinite alternate; }
+@keyframes wait { from { opacity: 1; } to { opacity: .5; } }
+#name { color: var(--mist); } #ping { font-weight: 700; } #ver { font-size: calc(15 * var(--u)); color: var(--mist); } #ver.other { color: var(--warn); }
+
+#lost { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); height: calc(132 * var(--u)); padding: calc(20 * var(--u)) calc(40 * var(--u)) 0 calc(48 * var(--u)); white-space: nowrap; }
+#lost::before { content: ""; position: absolute; z-index: -1; inset: 0; background: color-mix(in srgb, var(--night0) 90%, transparent); border-left: calc(8 * var(--u)) solid var(--danger); transform: skewX(-12deg); }
+#lost h1 { margin: 0; font: 800 calc(30 * var(--u)) / 1.2 Barlow, sans-serif; letter-spacing: .04em; }
+#lost p { margin: calc(10 * var(--u)) 0 0; font-size: calc(21 * var(--u)); letter-spacing: .015em; }
+#time { height: calc(5 * var(--u)); margin-top: calc(15 * var(--u)); background: color-mix(in srgb, var(--mist2) 60%, transparent); }
+#time i { display: block; height: 100%; background: var(--danger); }
+</style>
+</head>
+<body>
+<div id="notices"></div>
+<div id="status" hidden>
+  <div id="said" hidden></div>
+  <div id="badge">
+    <div id="logo">VI<i></i>MP</div>
+    <div id="facts"><span id="dot"></span><span id="main"></span><span id="name"></span><span id="ping"></span><span id="ver"></span></div>
+  </div>
+</div>
+<div id="lost" hidden><h1></h1><p></p><div id="time"><i></i></div></div>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const tell = name => fetch(`https://${GetParentResourceName()}/${name}`, { method: 'POST', body: '' }).catch(() => {});
+const colour = c => /^#[0-9a-f]{6}$/i.test(c || '') ? c : '';
+const put = (e, text) => { e.textContent = text || ''; e.hidden = !text; };
+
+const handlers = {
+  'vimp:look'(m) {
+    const css = document.documentElement.style;
+    for (const [name, value] of Object.entries(m.colors || {})) if (colour(value)) css.setProperty('--' + name, value);
+    if (m.scale > 0) css.setProperty('--scale', m.scale);
+    css.setProperty('--lift', m.lift || 0);
+  },
+  'vimp:show'(m) { $('notices').hidden = !m.notices; },
+  // {strong, text, color, left (ms it still has)}: the newest on top.
+  'vimp:notices'(m) {
+    for (const n of m.add) {
+      const e = document.createElement('div');
+      e.className = 'notice';
+      e.style.setProperty('--edge', colour(n.color));
+      if (n.strong) { const b = document.createElement('b'); b.textContent = n.strong; e.append(b, ' '); }
+      e.append(n.text);
+      $('notices').prepend(e);
+      while ($('notices').children.length > 5) $('notices').lastElementChild.remove();
+      setTimeout(() => e.classList.add('gone'), Math.max(0, n.left - 400));
+      setTimeout(() => e.remove(), n.left);
+    }
+  },
+  // {show, main, name, ping, pingColor, version, otherVersion, said, color, waiting}
+  'vimp:status'(m) {
+    $('status').hidden = !m.show;
+    if (!m.show) return;
+    put($('main'), m.main); put($('name'), m.name); put($('ping'), m.ping); put($('ver'), m.version); put($('said'), m.said);
+    $('ping').style.color = colour(m.pingColor);
+    $('ver').className = m.otherVersion ? 'other' : '';
+    $('dot').style.background = colour(m.color);
+    $('badge').className = m.waiting ? 'waiting' : '';
+  },
+  // {show, title, text, left (0 to 1, or -1: no bar)}. VI:MP draws the box itself unless this page says it has it.
+  'vimp:lost'(m) {
+    $('lost').hidden = !m.show;
+    if (!m.show) return;
+    $('lost').querySelector('h1').textContent = m.title;
+    $('lost').querySelector('p').textContent = m.text;
+    $('time').hidden = m.left < 0;
+    $('time').firstElementChild.style.width = `${Math.max(0, Math.min(1, m.left)) * 100}%`;
+    tell('vimp-lost-shown');
+  },
+};
+window.addEventListener('message', e => {
+  const m = e.data;
+  if (m && typeof m === 'object' && Object.hasOwn(handlers, m.type)) handlers[m.type](m);
+});
+tell('vimp-ready');
+})();
+</script>
+</body>
+</html>

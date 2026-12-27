@@ -96,6 +96,11 @@ std::set<std::string> g_duiFiles;  // resources whose files went over for a DUI
 std::map<std::string, bool> g_keepInputByRes;
 std::string g_focusRes;    // the resource that holds the focus ("" none)
 bool g_kb = false, g_cursor = false;
+struct Borrowed {
+    std::string by, res;  // who has the keyboard for now ("" nobody), and whose focus comes back ("" nobody's)
+    bool kb = false, cursor = false;
+};
+Borrowed g_borrowed;          // borrowKeyboard
 bool g_kbSuspended = false;   // suspendKeyboard
 nui_media::Permissions g_media;
 std::string g_mediaFile;
@@ -383,6 +388,7 @@ void closeAll(const char* why) {
     g_pages.clear();
     g_keepInputByRes.clear();
     g_focusRes.clear();
+    g_borrowed = Borrowed{};
     g_kb = false;
     g_cursor = false;
     g_failed = true;
@@ -537,6 +543,8 @@ void page(const std::string& res, const std::string& path, const std::map<std::s
 
 void drop(const std::string& res) {
     g_keepInputByRes.erase(res);
+    if (g_borrowed.by == res) returnKeyboard(res);
+    else if (g_borrowed.res == res) g_borrowed.res.clear();
     for (const Dui& d : g_duis)
         if (d.id && d.res == res) duiDestroy(d.id);
     const bool duiFiles = g_duiFiles.erase(res) != 0;
@@ -601,6 +609,13 @@ void zIndex(const std::string& res, int32_t value) {
 
 void focus(const std::string& res, bool keyboard, bool cursor) {
     if (g_failed || !g_pages.count(res)) return;
+    if (!g_borrowed.by.empty() && g_borrowed.by != res && !keyboard) {
+        // Without the keyboard it can wait until the player has written: this is what comes back then.
+        if (cursor) g_borrowed.res = res, g_borrowed.kb = false, g_borrowed.cursor = true;
+        else if (g_borrowed.res == res) g_borrowed.res.clear();
+        return;
+    }
+    g_borrowed = Borrowed{};
     if (!keyboard && !cursor && g_focusRes != res) return;  // it held nothing
     g_focusRes = keyboard || cursor ? res : "";
     g_kb = keyboard;
@@ -608,6 +623,27 @@ void focus(const std::string& res, bool keyboard, bool cursor) {
     bool keep = (keyboard || cursor) ? keepInputOf(res) : false;
     sendFocus(res, keyboard, cursor, keep);
 }
+
+bool borrowKeyboard(const std::string& res) {
+    if (g_failed || !g_pages.count(res)) return false;
+    if (g_borrowed.by == res) return true;
+    Borrowed b;
+    b.by = res;
+    if (g_focusRes != res) b.res = g_focusRes, b.kb = g_kb, b.cursor = g_cursor;
+    focus(res, true, false);
+    g_borrowed = b;
+    return true;
+}
+
+void returnKeyboard(const std::string& res) {
+    if (g_borrowed.by != res) return;
+    const Borrowed b = g_borrowed;
+    g_borrowed = Borrowed{};
+    if (!b.res.empty() && g_pages.count(b.res)) focus(b.res, b.kb, b.cursor);
+    else focus(res, false, false);
+}
+
+bool hasKeyboard(const std::string& res) { return !g_failed && !res.empty() && g_focusRes == res && g_kb; }
 
 void keepInput(const std::string& res, bool keep) {
     g_keepInputByRes[res] = keep;

@@ -2864,6 +2864,13 @@ int h_loadscreen_close(lua_State* L) {
     loadscreenClose("its script closed it");
     return 0;
 }
+InterfacePages g_interface;  // onInterfacePages
+// SetVimpInterfacePage('chat' | 'playerlist'): this resource's page draws that part of VI:MP's interface (docs/UI.md).
+int l_interface_page(lua_State* L) {
+    const std::string part = luaL_checkstring(L, 1);
+    lua_pushboolean(L, g_interface.claim && g_interface.claim(part, vmOf(L)->name));
+    return 1;
+}
 int h_loadscreen_up(lua_State* L) {
     lua_pushboolean(L, g_ls.up);
     return 1;
@@ -4366,6 +4373,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
         {"DrawVimpPlate", l_draw_plate}, {"GetVimpDrawSize", l_draw_size},
         {"RegisterVimpSetting", l_register_setting}, {"GetVimpSetting", l_get_setting},
+        {"SetVimpInterfacePage", l_interface_page},
         {"VimpBuildingDoor", l_building_door},
         {"GetVehicleTuning", l_get_vehicle_tuning},
         {"CaptureVehicleTuning", l_capture_vehicle_tuning},
@@ -4507,6 +4515,7 @@ void stopResource(const std::string& nameIn) {
     if (g_env.mapUnload) g_env.mapUnload(name);
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
+    if (g_interface.stopped) g_interface.stopped(name);
     if (g_ls.up && g_ls.res == name) {
         g_ls.up = false;
         g_ls.done = true;
@@ -4692,6 +4701,8 @@ void onOwnPage(const std::string& page, void (*called)(const std::string&, const
     g_ownPage = page;
     g_ownPageCalled = called;
 }
+
+void onInterfacePages(const InterfacePages& pages) { g_interface = pages; }
 
 bool caching() { return !g_cacheDir.empty(); }
 
@@ -4916,6 +4927,7 @@ void tick() {
             nui::reply(id, "");
             return g_ownPageCalled(name, body);
         }
+        if (g_interface.called && g_interface.called(res, name, body)) return nui::reply(id, "");
         Vm* vm = pageVm(res);
         if (!vm) return nui::reply(id, "");
         callIn(vm, "NUI callback", name, "__vimp_nui_call", [&](lua_State* L) {

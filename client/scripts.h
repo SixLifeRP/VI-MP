@@ -255,6 +255,15 @@ struct Env {
 void init(const Env& env, const std::string& dataDir);
 // A call from a page of VI:MP's own (not a resource's): its name and body, on the script thread.
 void onOwnPage(const std::string& page, void (*called)(const std::string& name, const std::string& body));
+// The pages that draw VI:MP's interface (uipages.h). `claim`: a resource's script says its page draws a part
+// (SetVimpInterfacePage); false when there is no such part. `stopped`: the resource stopped. `called`: a page called back;
+// true when it was for the interface, so that no script gets it.
+struct InterfacePages {
+    bool (*claim)(const std::string& part, const std::string& res) = nullptr;
+    void (*stopped)(const std::string& res) = nullptr;
+    bool (*called)(const std::string& page, const std::string& name, const std::string& body) = nullptr;
+};
+void onInterfacePages(const InterfacePages& pages);
 // Whether we keep the server's files on disk (VIMP_CACHE_DIR): then we say KIND_HELLO_CACHE before HELLO_SCRIPTS,
 // and the server sends the files' hashes (KIND_FILE_REF) for us to take from the cache or ask for.
 bool caching();

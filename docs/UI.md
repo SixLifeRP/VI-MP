@@ -1,8 +1,16 @@
 # The VI:MP in-game interface
 
-Code: `client/ui.h` (included by `vimp.cpp`; turns players into simple views) and `client/ui_kit.h` (the drawing:
-colours, typeface and shapes of the identity, see `docs/IDENTITY.md`). The overlay only draws rectangles, text in Segoe
-UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a texture.
+The chat, the player list, the notices, the connection badge and the connection-lost box are pages, drawn by Chromium
+like the ones of the resources ([NUI.md](NUI.md)). The chat's and the list's are in the server's `chat` and `playerlist`
+resources, so a server can change them ([A page of your own](#a-page-of-your-own)); the client has a copy of the same
+pages for a server whose resources are older. The other three are one page of VI:MP's own (`client/hud.html`) that no
+server replaces. Name tags, the join screen, the settings menu and the F8 console are drawn by `vimp.dll`.
+
+Code: `client/ui.h` (included by `vimp.cpp`; turns players into simple views), `client/uifeed.h` (tells the pages what
+changed), `client/uipages.h` (which page draws what) and `client/ui_kit.h` (what `vimp.dll` draws: colours, typeface and
+shapes of the identity, see `docs/IDENTITY.md`). While Chromium cannot show a page (it is starting, it is missing, it
+stopped) `ui_kit.h` draws that part, so there is always a chat and always a word when the connection drops. `vimp.log`
+says who draws each one (`ui: the chat: drawn by the page chat`).
 
 ## What it shows
 
@@ -25,9 +33,7 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   have left the server); the chat's server lines say who joins and who leaves.
 - **Chat**, bottom left above the badge: the last 7 lines for 14 s each, the server's own lines (joins, leaves) in
   italics. T opens the entry line, Enter sends, Esc closes; while it is open the game gets no keyboard. Lines are
-  typed with the game window's keyboard layout, accents with dead keys included (´ then a gives á). What players type
-  is drawn in the overlay's own Segoe UI, not as textures: every texture stays until the game closes, and a chat would
-  run out of them. Each line also goes to `vimp.log` as `chat: ...`.
+  typed with the game window's keyboard layout, accents with dead keys included (´ then a gives á). Each line also goes to `vimp.log` as `chat: ...`.
   Each line sits on a plate with an edge in the sender's colour, long
   lines wrap, `/me` lines read "* Name waves", and the answers of our commands carry a small tag (HELP, TP, POS).
   The entry line is a text field: Left/Right, Home/End, Ctrl for whole words, Shift to select, Ctrl+A, Ctrl+C/X/V
@@ -71,6 +77,37 @@ A `VIMP_*` variable still wins at start, but a later change to the file is appli
 A full health bar is the highest health seen (ours or anyone's), because a character's maximum cannot be read
 without a native that is not tested yet.
 
+## A page of your own
+
+`resources/chat/html` and `resources/playerlist/html` are plain HTML, CSS and JavaScript: edit them and
+`restart chat`. Another resource can bring its page too: it has a `ui_page`, its client script calls
+`SetVimpInterfacePage('chat')` (or `'playerlist'`), and the page follows this section. The last resource to ask has the
+part; when it stops, VI:MP's own page is back. The server still needs a resource that is or provides `chat` or
+`playerlist` ([The server decides](RESOURCES.md#the-server-decides-chat-player-list-name-tags-blips)).
+
+The page posts `vimp-ready` when it is loaded (``fetch(`https://${GetParentResourceName()}/vimp-ready`, {method: 'POST', body: ''})``)
+and is then told everything; a page silent for 10 s is covered by ours until it speaks. After that it hears only what
+changed, as `message` events:
+
+| `type` | To | Fields |
+|---|---|---|
+| `vimp:look` | both | `colors` (`night0`, `night2`, `flamingo`, `sunset`, `aqua`, `sun`, `sand`, `mist`, `mist2`, `ok`, `warn`, `danger`: the player's theme, `#rrggbb`), `scale` (`ui_scale`); the chat also `lift`: how far to go up over the game's minimap, in pixels of a 1080 screen |
+| `vimp:chat` | chat | `show`, `lines` and `linesTyping` (how many to show), `max` (characters in a line) |
+| `vimp:chat:lines` | chat | `clear` (forget the ones before), `lines`: `kind` (`player`, `me`, `note`, `system`), `name`, `text`, `color`, `age` (ms), `stamp` (`14:05`) |
+| `vimp:chat:commands` | chat | `commands`: `name`, `args`, `what`, `server` (the server's, not VI:MP's) |
+| `vimp:chat:open` | chat | The player pressed the chat key: the page has the keyboard. `text`: what they already typed |
+| `vimp:chat:close` | chat | It lost the keyboard: close the entry line |
+| `vimp:players` | list | `show`, `title`, `summary`, `key`, `more` (how many are not listed), `rows`: `name`, `state`, `color` (the dot), `word` (the state's colour), `me`, `down`, `away`, `talking`, `health` (0 to 1, -1 unknown), `bar`, `dist` (metres, -1 unknown). At most four times a second |
+
+The chat's page answers `vimp-chat-send` with the line as the body, or `vimp-chat-close` with `Enter` or `Escape` (the
+key that closed it, which the game must not see). VI:MP sends the line, runs its commands and gives the keyboard back,
+also to a page that had it before. Names and lines are what players wrote: put them in with `textContent`, never as HTML.
+
+A page costs what it draws. The default ones run no timers and no endless animations, so a chat nobody writes in draws no
+picture at all; `ui_page_fps` in the fxmanifest limits the rest.
+
+`node --test tools/test-interface-pages.mjs` runs the default pages in Chrome without the game.
+
 ## Options (`vimp.ini` or `VIMP_*`)
 
 Chat, the player list, the name tags and the player blips have no switch here: the server's resources decide
@@ -104,7 +141,7 @@ the weapon, passenger and point keys). A key set by hand that the launcher does 
 
 ## Trying it without the game
 
-`build\client\Release\ui_preview.exe <background.jpg> <out.png>` draws every part with sample players over an image;
+`build\client\Release\ui_preview.exe <background.jpg> <out.png>` draws every part as `vimp.dll` does with sample players over an image;
 scene 4 (`ui_preview <in> <out> 1920 1080 4`) draws the settings menu, scenes 15 and 16 the connection-lost box (counting
 down, then disconnected), scenes 17 to 20 the F8 console (as it opens, with a filter, with a line picked, with an object open).
 Scene 21 shows the full-width status below the download bar. Scenes 22 and 23 show a refused connection,
@@ -118,6 +155,6 @@ goes down for 4 s out of every 30, one has a pistol and aims half the time, and 
 
 ## Still to do
 
-- Chat: FiveM's `chat` resource and its `chatMessage` event; `/weather` (SET_WEATHER_TYPE takes arguments not yet
-  known in this game, and VI's weather names are unknown); the mouse to select lines.
+- Chat: `/weather` (SET_WEATHER_TYPE takes arguments not yet
+  known in this game, and VI's weather names are unknown); the mouse to select lines; FiveM's message templates.
 - Tags show through walls: there is no visibility test.

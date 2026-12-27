@@ -11,8 +11,9 @@
 //   a player came into our range ("is near") or went out of it ("left"): a player 300 m away "left" while still in
 //   the server. The server's own chat lines already say who joins and who leaves.
 //
-// This file turns the game's players into plain views; ui_kit.h draws them (the look, the typeface, the
-// colours), and ui_preview.cpp draws the same views without the game.
+// This file turns the game's players into plain views. The notices, the badge, the player list, the chat and the
+// connection-lost box are drawn by pages (uifeed.h, uipages.h); the tags, and those too while no page can, by ui_kit.h
+// (the look, the typeface, the colours). ui_preview.cpp draws the same views without the game.
 //
 // Included by vimp.cpp inside its anonymous namespace, after the remotes, the settings and worldToScreen;
 // ui_kit.h and gamewindow.h are included at the top of vimp.cpp.
@@ -337,6 +338,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
 extern bool g_typing, g_menuOpen;  // further down
 uint64_t g_mapUntil = 0;
 bool g_mapKeyDown = false;
+int g_liftGoal = 0;  // where the lift is going, in design pixels: a page glides there by itself (uifeed.h)
 void liftOverMap(uint64_t now) {
     if (g_cfg.mapKey) {
         bool down = gameInFront() && !g_typing && !g_menuOpen && (GetAsyncKeyState(g_cfg.mapKey) & 0x8000);
@@ -360,14 +362,20 @@ void liftOverMap(uint64_t now) {
     static uint64_t last = 0;
     float dt = last && now > last ? std::fmin((now - last) / 1000.0f, 0.1f) : 0.0f;
     last = now;
-    float goal = inCar ? kit::u(static_cast<float>(std::max(g_cfg.mapLiftCar, now < g_mapUntil ? g_cfg.mapLift : 0)))
-                 : now < g_mapUntil ? kit::u(static_cast<float>(g_cfg.mapLift)) : 0.0f;
+    const int key = now < g_mapUntil ? g_cfg.mapLift : 0;
+    g_liftGoal = inCar ? std::max(g_cfg.mapLiftCar, key) : key;
+    float goal = kit::u(static_cast<float>(g_liftGoal));
     float step = kit::u(1400.0f) * dt;  // ~0.15 s for the whole way
     float& y = kit::g_bottomLift;
     y = std::fabs(goal - y) <= step ? goal : y + (goal > y ? step : -step);
 }
 
-void badge(uint64_t now) {
+bool pageDraws(int part);  // uifeed.h
+void feedBadge(const kit::BadgeView* v);
+void feedPlayers(const std::vector<kit::RowView>& rows, size_t more, const std::string& summary, const std::string& key);
+
+// False: the server has it off.
+bool badge(uint64_t now) {
     liftOverMap(now);
     int link = g_lost.dropped ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
     if (link != g_link) {
@@ -389,7 +397,10 @@ void badge(uint64_t now) {
     v.name = g_cfg.name;
     v.reason = link == 3 ? g_refused : (link == 0 ? g_connecting : std::string());
     v.ping = g_clock.rttMs;
-    if (!g_srvUi.part[serverui::kBadge]) kit::badge(v);  // the notices above and the version question stay
+    if (g_srvUi.part[serverui::kBadge]) return false;  // the notices above and the version question stay
+    if (pageDraws(uipages::kHud)) feedBadge(&v);
+    else kit::badge(v);
+    return true;
 }
 
 // ---- player list (top right) ----------------------------------------------------------------------------
@@ -397,7 +408,10 @@ void badge(uint64_t now) {
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
-    if (!g_listShown || g_srvUi.part[serverui::kPlayers]) return;  // the server's playerlist resource (serverui.h)
+    const bool page = pageDraws(uipages::kPlayers);
+    static uint64_t next = 0;
+    if (page && g_now < next) return;  // four times a second is enough to read distances
+    next = g_now + 250;
     std::vector<kit::RowView> out;
     if (meValid && g_myId >= 0) {
         kit::RowView me;
@@ -438,7 +452,8 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
     if (g_rosterOn) snprintf(sum, sizeof sum, "%zu online · %zu near", g_roster.size(), inRange);
     else snprintf(sum, sizeof sum, "%zu near", inRange);
     snprintf(key, sizeof key, "%s", keyIniName(s.listKey).c_str());
-    kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
+    if (page) feedPlayers(out, rows.size() - n, sum, key);
+    else kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
 }
 
 // ---- text chat ------------------------------------------------------------------------------------------
@@ -780,6 +795,7 @@ void drawChat(uint64_t now) {
         askServerVersion(false);
     }
     if (g_srvUi.part[serverui::kChat]) return;  // the server has a chat of its own: the lines we had are not drawn either
+    if (pageDraws(uipages::kChat)) return;
     std::lock_guard<std::mutex> lk(g_editMu);
     // Keep the scroll and the picked line among the lines there are.
     const int lines = static_cast<int>(kit::g_chat.size());
@@ -844,6 +860,8 @@ void onChat(const std::vector<uint8_t>& b) {
 // the menu). Set by tick before draw.
 bool g_pauseHud = false;
 
+#include "uifeed.h"
+
 void prepareFrame(uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); chatLoad(); loaded = true; }
@@ -855,6 +873,7 @@ void prepareFrame(uint64_t now) {
 
 int draw(Ped me, bool meValid, uint64_t now) {
     if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen) g_listShown = !g_listShown;
+    feedPages(now);
     if (g_sentHealth != INT32_MIN) g_maxHealth = std::max<int>(g_maxHealth, static_cast<int16_t>(g_sentHealth & 0xFFFF));
 
     Vector3 mePos = meValid ? entity_view::coords(me, FALSE) : vec(0, 0, 0);
@@ -899,10 +918,9 @@ int draw(Ped me, bool meValid, uint64_t now) {
             for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
     }
 
-    if (!g_pauseHud) {
-        playerList(rows, meValid);
-        kit::notices();
-    }
+    if (g_listShown && !g_pauseHud && !g_srvUi.part[serverui::kPlayers]) playerList(rows, meValid);  // serverui.h: its resource
+    else if (pageDraws(uipages::kPlayers)) hidePlayers();
+    if (!g_pauseHud && !pageDraws(uipages::kHud)) kit::notices();
     if (g_typing) {
         if (!chatOn()) g_typing = false;
         // Closed when we leave the server or the world; the game gets no keys while it is open.
@@ -935,12 +953,16 @@ int draw(Ped me, bool meValid, uint64_t now) {
         lv.chosen = g_leftByChoice;
         lv.left = g_lost.left(now, count);
         lv.frac = g_lost.frac(now, count);
-        kit::lostBox(lv);
+        if (!feedLost(&lv, now)) kit::lostBox(lv);
+    } else {
+        feedLost(nullptr, now);
     }
+    bool badgeUp = false;
     if (joinScreenOpen(me, meValid, now)) {
         if (!g_loadscreen) drawJoinScreen(me, meValid, now);
-    } else if (!g_loadscreen && (!g_pauseHud || g_link != 1)) badge(now);  // a link that is not well shows under the menu too
+    } else if (!g_loadscreen && (!g_pauseHud || g_link != 1)) badgeUp = badge(now);  // a link that is not well shows under the menu too
     else liftOverMap(now);  // keeps its glide where it was
+    if (!badgeUp && pageDraws(uipages::kHud)) feedBadge(nullptr);
     return shown;
 }
 

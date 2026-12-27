@@ -404,7 +404,7 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
   from `cfx-server-data`. Their licence has to be checked. Several resources require them as a dependency
   (`spawnmanager` above all), so VI:MP needs its own versions. VI:MP now ships `sessionmanager`, `spawnmanager`
   and `hardcap`, adapted from vimp (gecko-vimp), GPL-3.0-or-later (`docs/RESOURCES.md`); `chat` is a resource too, as in FiveM (the
-  window is drawn by the client, natively, only while the resource runs), with `playerlist`, `playernames`,
+  window is the resource's page, and only while it runs), with `playerlist`, `playernames`,
   `playerblips` and `pvp`: the server decides them for every player (`docs/RESOURCES.md`, "The server decides").
   `mapmanager` and `baseevents` are missing.
 

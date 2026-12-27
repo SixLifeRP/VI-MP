@@ -16,6 +16,8 @@ constexpr size_t kMaxResourceName = 64;
 constexpr size_t kMaxFilePath = 260;
 // The page VI:MP itself shows presentCard's cards in (joincard.h): no resource of a server may take its name.
 constexpr std::string_view kJoinCardPage = "vimp-join-card";
+// The pages of VI:MP's own interface (uipages.h, in the order of its parts), kept from resources the same way.
+constexpr std::string_view kInterfacePages[] = {"vimp-ui-hud", "vimp-ui-chat", "vimp-ui-players"};
 
 // A name Windows keeps for a device (CON, NUL, COM1...), alone or before an extension ("nul.txt").
 inline bool isReservedDeviceName(std::string_view s) {
@@ -44,11 +46,14 @@ inline bool validResourceName(std::string_view s) {
         bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
         if (!ok) return false;
     }
-    if (s.size() == kJoinCardPage.size()) {
-        bool ours = true;
-        for (size_t i = 0; i < s.size(); ++i) ours = ours && tolower(static_cast<unsigned char>(s[i])) == kJoinCardPage[i];
-        if (ours) return false;
-    }
+    auto is = [&](std::string_view page) {
+        bool same = s.size() == page.size();
+        for (size_t i = 0; same && i < s.size(); ++i) same = tolower(static_cast<unsigned char>(s[i])) == page[i];
+        return same;
+    };
+    if (is(kJoinCardPage)) return false;
+    for (std::string_view page : kInterfacePages)
+        if (is(page)) return false;
     return !isReservedDeviceName(s);
 }
 

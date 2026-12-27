@@ -68,6 +68,11 @@ void zIndex(const std::string& res, int32_t value);
 void goodbye(const std::string& server, uint16_t port, const std::string& datagram);
 // SetNuiFocus: keyboard and mouse to the page (the game gets neither unless keepInput is set).
 void focus(const std::string& res, bool keyboard, bool cursor);
+// The keyboard, with no cursor, for a page of VI:MP's interface while the player writes in it (the chat). What another
+// page held is given back by returnKeyboard; a page that asks for the keyboard meanwhile takes it. False: no such page.
+bool borrowKeyboard(const std::string& res);
+void returnKeyboard(const std::string& res);
+bool hasKeyboard(const std::string& res);
 // SetNuiFocusKeepInput: keeps game keyboard input active when cursor-only focus is held (and allows key mappings /
 // voice PTT while keyboard focus is held).
 void keepInput(const std::string& res, bool keep);

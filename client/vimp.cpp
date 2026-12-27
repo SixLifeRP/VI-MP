@@ -126,6 +126,14 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 #include "joincard.h"
 #include "joincard_html.h"  // kJoinCardHtml: client/joincard.html
 #include "loadscreen.h"
+#include "uipages.h"
+#include "hud_html.h"          // the interface's pages: client/hud.html, server-data/resources/{chat,playerlist}/html
+#include "chat_page_html.h"
+#include "chat_page_css.h"
+#include "chat_page_js.h"
+#include "players_page_html.h"
+#include "players_page_css.h"
+#include "players_page_js.h"
 #include "nui_frame.h"
 #include "mouseblock.h"
 #include "syscursor.h"
@@ -8888,7 +8896,7 @@ bool run(const std::string& w, const std::string& line, const chatcmd::ServerCha
     Ped me = pedread::local_ped();
     char b[160];
     if (w == "help") help(line, srv);
-    else if (w == "clear") kit::g_chat.clear();
+    else if (w == "clear") kit::chatClear();
     else if (w == "players") playersList(me, now);
     else if (w == "id") note("id", "you are #" + std::to_string(g_myId) + " " + g_cfg.name + " on " + g_cfg.server);
     else if (w == "pos") {
@@ -12187,6 +12195,7 @@ void scriptMain() {
         env.serverAddress = g_cfg.server;
         scripts::init(env, g_dir);
         scripts::onOwnPage(joincard::kPage, cardCall);
+        scripts::onInterfacePages(ui::interfacePages());
         nuisurf::start();  // the interface goes into the game's frame from now on, with or without pages
     }
     // Voice starts when a resource uses it (voiceFollowResources).

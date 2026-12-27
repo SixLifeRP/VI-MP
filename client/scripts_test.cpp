@@ -1014,8 +1014,16 @@ int drawingTest() {
     env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
     env.resourceDrawSize = [](float& width, float& height) { width = 2560; height = 1440; };  // 16:9 at ui_scale 0.75
     scripts::init(env, ".");
+    // A script's page may draw a part of the interface; which parts there are is not for scripts.cpp to say.
+    static std::string claimed, stopped;
+    scripts::InterfacePages pages;
+    pages.claim = [](const std::string& part, const std::string& res) { claimed += res + ":" + part + " "; return part == "chat"; };
+    pages.stopped = [](const std::string& res) { stopped += res + " "; };
+    scripts::onInterfacePages(pages);
     scripts::beginDrawFrame();
     startTestResource("first", R"lua(
+        assert(SetVimpInterfacePage("chat") == true and SetVimpInterfacePage("hud") == false)
+        assert(not pcall(SetVimpInterfacePage))
         assert(MeasureVimpText("abc", 10, "plain") == 30)
         local drawW, drawH = GetVimpDrawSize()
         assert(drawW == 2560 and drawH == 1440)
@@ -1047,6 +1055,7 @@ int drawingTest() {
         cmds[2].colour != 0x123456 || cmds[2].alpha != 0.5f || cmds[3].resource != "second") ++g_errors;
     scripts::onBlob(5, std::vector<uint8_t>{'f','i','r','s','t'});
     if (cmds.size() != 1 || cmds[0].resource != "second") ++g_errors;
+    if (claimed != "first:chat first:hud " || stopped != "first ") ++g_errors;
     scripts::beginDrawFrame();
     if (!cmds.empty()) ++g_errors;
     startTestResource("limit", R"lua(

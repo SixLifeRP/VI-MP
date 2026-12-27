@@ -968,6 +968,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 | `UnregisterRawNuiCallback(name)` | `name: string` | — | Removes all callbacks registered for that type, including normal callbacks and callback types. |
 | `SetNuiFocus(keyboard, cursor)` | `keyboard: boolean`, `cursor: boolean` | — | Gives keyboard and/or mouse input to the NUI overlay. |
 | `SetNuiZindex(index)` | `index: signed 32-bit integer` | — | Sets the calling resource's page layer independently of input focus; guard the call on older clients. See [NUI layering](NUI.md#resource-page-layering). |
+| `SetVimpInterfacePage(part)` (VI:MP) | `part`: `'chat'` or `'playerlist'` | `boolean` | This resource's `ui_page` draws that part of VI:MP's interface instead of the default page. `false`: no such part, or no page. Guard the call on older clients. See [A page of your own](UI.md#a-page-of-your-own). |
 | `SetNuiFocusKeepInput(keep)` | `keep: boolean` | — | Cursor-only (`SetNuiFocus(false, true)`) keeps full raw game keyboard movement; keyboard focus keeps `RegisterKeyMapping` and voice PTT active. |
 | `IsNuiFocused()` | — | `boolean` | True if any NUI page holds focus. |
 | `IsNuiFocusKeepingInput()` | — | `boolean` | True if keep-input is active. |
@@ -1058,7 +1059,7 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 | `onClientResourceStop` / `onResourceStop` | `(resourceName: string)` | Right before a client resource is torn down (also clears its commands, key mappings, NUI page, and prompts). |
 | `mumbleConnected` | `('vimp', false)` | 500 ms after each client resource starts. |
 | `__cfx_nui:<name>` | `(data: table, cb: function)` | When a resource's NUI page POSTs to a callback registered via `RegisterNuiCallbackType(name)`. |
-| `chat:addMessage` | `(msg: string \| table)` | Triggered from server via `TriggerClientEvent('chat:addMessage', target, msg)` to display a line in built-in chat. |
+| `chat:addMessage` | `(msg: string \| table)` | Triggered from server via `TriggerClientEvent('chat:addMessage', target, msg)` to display a line in the chat. The default `chat` resource also shows a client script's own `TriggerEvent('chat:addMessage', msg)`. |
 | `onClientScriptError` | `(error: table)` | A client script or a NUI page of any resource failed and nothing caught it. See [Script errors](#script-errors). |
 | `gameEventTriggered` | `(name: string, args: table)` | Damage, deaths and getting into a vehicle, as FiveM scripts expect them. See [Game events](#game-events). |
 

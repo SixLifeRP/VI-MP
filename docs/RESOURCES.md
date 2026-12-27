@@ -81,16 +81,16 @@ end
 
 ## The server decides: chat, player list, name tags, blips
 
-Chat, the player list, the name tags and the player blips are drawn by the client itself (native, so they look
-like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
+The chat and the player list are pages of their resources (`html/`), the name tags and the player blips are drawn by
+the client itself, and each is **on only while the server runs its resource**. `ensure chat` and every player has
 chat; leave it out (or `stop chat` while the server runs) and nobody has it. No setting on a player's side
 brings one back: the player's settings are only the keys (`chat_key`, `players_key`, `voice_key`...), the chat's line
 counts, the voice devices and volumes, and `ui_scale`.
 
 | Resource | While it runs, every player has | It also does (Lua, yours to change) |
 |---|---|---|
-| `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died") |
-| `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
+| `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died"); its page |
+| `playerlist` | The player list (`players_key`, F3) | Its page |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
 | `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; with `Config.Global = true`, blips for all live players on the whole map | `config.lua` (`Config.Global`), `server.lua` hands it to VI:MP (`VimpSetGlobalBlips`) |
 | `voice` | Voice chat ([VOICE.md](VOICE.md)): proximity voice and its HUD. VI:MP only carries voice; without a voice resource (this one, pma-voice...) no microphone opens | Sets the distance (`voice_range`) through the Mumble natives and draws the HUD |
@@ -99,8 +99,9 @@ counts, the voice devices and volumes, and `ui_scale`.
 How it works: the server looks at the started resources, by name or by what their fxmanifest says they
 `provide`, and tells every client in the replicated convar `vimp_features` (`chat,playerblips`, or `none`), when
 a player joins and again whenever a resource starts or stops. So a chat of your own takes the place of the
-default one by being named `chat` or saying `provide 'chat'` (the native chat window shows with it; add
-`setr vimp_ui_chat off` to hide the native one and draw yours). A resource with another name that draws its own
+default one by being named `chat` or saying `provide 'chat'`. To change how it looks, edit `html/` in the resource, or
+let a page of your own draw it with `SetVimpInterfacePage` ([UI.md](UI.md#a-page-of-your-own)). A `chat` that never asks
+for its page gets VI:MP's own; one that does everything itself, keys and lines too, adds `setr vimp_ui_chat off`. A resource with another name that draws its own
 tags or blips needs nothing: leave `playernames` or `playerblips` out.
 
 `Config.Global` in `resources/playerblips/config.lua` is `false` by default (it was the `vimp_global_blips` convar
@@ -375,10 +376,12 @@ limited to 128 bytes, without cutting a UTF-8 character.
 
 ## The chat
 
-VI:MP's chat is part of VI:MP, not a resource. What a server script says to it with FiveM's
+The `chat` resource draws the chat with its page; VI:MP opens it, carries the lines and runs the commands. What a
+server script says to it with FiveM's
 `TriggerClientEvent('chat:addMessage', target, message)` is shown there: a string, or a table with `args` (the
 author first, when there is more than one). Colours and templates are not drawn, and a line is cut at 150
-characters. A client script's own `TriggerEvent('chat:addMessage', ...)` shows nothing yet.
+characters. With the default resource a client script's own `TriggerEvent('chat:addMessage', ...)` is shown too, and
+`chat:addSuggestion`, `chat:addSuggestions`, `chat:removeSuggestion` and `chat:clear` work as in FiveM.
 
 A line typed with a slash runs the command of that name that a **server** script registered
 (`RegisterCommand`); it needs ACE `command.<name>` when the command is restricted. Commands registered by client

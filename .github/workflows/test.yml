@@ -141,6 +141,9 @@ jobs:
       - name: The page of presentCard's cards, in Chrome
         run: node --test tools/test-joincard-page.mjs
 
+      - name: The pages of the interface (chat, player list, HUD), in Chrome
+        run: node --test tools/test-interface-pages.mjs
+
       - name: The lists and the drag and drop of resource pages, in Chrome
         run: node --test tools/test-nui-widgets.mjs
 
@@ -217,12 +220,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: true
 
       - name: Check for native client and script runtime changes
         id: scope
         run: |
           $paths = @(
-            'client/', 'proto/', 'dotnet/', 'third_party/cfxlua/',
+            'client/', 'server-data', 'proto/', 'dotnet/', 'third_party/cfxlua/',
             'server/src/script.rs', 'server/src/prelude.lua', 'server/src/prelude_compat.lua',
             'server/src/prelude_runtimes.lua', 'server/src/js_api.js', 'server/src/js_host.js',
             'tools/fetch-opus.ps1', 'tools/fetch-v8.ps1', '.github/workflows/test.yml', '.github/workflows/release.yml'
@@ -274,7 +278,7 @@ jobs:
         run: |
           cmake -S client -B build/client -A x64 -DVIMP_JS=ON -DVIMP_CSHARP=ON
           if ($LASTEXITCODE) { throw 'VI:MP client configure failed' }
-          $tests = @('aim_test', 'alarm_test', 'blast_test', 'burst_test', 'combat_test', 'conbind_test', 'concore_test', 'crashlog_test', 'datadir_test', 'deformation_test', 'doors_test', 'drivetrain_test', 'effects_test', 'emote_test', 'freeroam_handoff_test', 'fuel_test', 'gameevents_test', 'handheld_runtime_off_test', 'handheld_runtime_on_test', 'indoors_test', 'interp_test', 'jitter_test', 'joincard_test', 'loadscreen_test', 'localplate_test', 'map_catalog_test', 'mapper_test', 'heldby_test', 'importhook_test', 'mouseblock_test', 'moved_test', 'nui_device_diag_test', 'nui_media_test', 'nui_profile_test', 'nui_surface_test', 'nui_surface_generation_test', 'onecopy_test', 'platesync_test', 'playerorder_test', 'profiler_test', 'propshare_test', 'rawkeys_test', 'ride_test', 'scriptpeds_test', 'signtext_test', 'smoothride_test', 'standin_test', 'stun_test', 'syscursor_test', 'tow_test', 'trains_test', 'tuningsync_test', 'unseen_test', 'voice_local_test')
+          $tests = @('aim_test', 'alarm_test', 'blast_test', 'burst_test', 'combat_test', 'conbind_test', 'concore_test', 'crashlog_test', 'datadir_test', 'deformation_test', 'doors_test', 'drivetrain_test', 'effects_test', 'emote_test', 'freeroam_handoff_test', 'fuel_test', 'gameevents_test', 'handheld_runtime_off_test', 'handheld_runtime_on_test', 'indoors_test', 'interp_test', 'jitter_test', 'joincard_test', 'loadscreen_test', 'localplate_test', 'map_catalog_test', 'mapper_test', 'heldby_test', 'importhook_test', 'mouseblock_test', 'moved_test', 'nui_device_diag_test', 'nui_media_test', 'nui_profile_test', 'nui_surface_test', 'nui_surface_generation_test', 'onecopy_test', 'platesync_test', 'playerorder_test', 'profiler_test', 'propshare_test', 'rawkeys_test', 'ride_test', 'scriptpeds_test', 'signtext_test', 'smoothride_test', 'standin_test', 'stun_test', 'syscursor_test', 'tow_test', 'trains_test', 'tuningsync_test', 'uipages_test', 'unseen_test', 'voice_local_test')
           # Both targets build the same C# client project after linking; keep those builds separate.
           cmake --build build/client --config Release --parallel --target vimp vimp_loader vimp_compat
           if ($LASTEXITCODE) { throw 'VI:MP build failed' }

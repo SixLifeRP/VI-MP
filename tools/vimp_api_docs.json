@@ -331,7 +331,7 @@
       ],
       "returns": [],
       "summary": "Sends a reliable network event from the server to one client or all clients (-1).",
-      "notes": "TriggerClientEvent('chat:addMessage', target, msg) also prints directly into VI:MP's built-in chat (string or table with args, truncated at 150 chars).",
+      "notes": "TriggerClientEvent('chat:addMessage', target, msg) also prints directly into VI:MP's chat (string or table with args, truncated at 150 chars).",
       "example": "TriggerClientEvent('myres:notify', source, 'Welcome to Vice City!')"
     },
     {
@@ -2111,6 +2111,19 @@
       "summary": "Sets the calling resource's NUI drawing layer without changing input focus.",
       "notes": "Higher layers draw above lower ones; unset pages use layer 0 and ties follow creation order. While no page has an explicit layer, the focused page draws on top. The layer is cleared when the resource stops. Guard the function on older clients.",
       "example": "if SetNuiZindex then SetNuiZindex(10) end"
+    },
+    {
+      "name": "SetVimpInterfacePage",
+      "category": "NUI",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "part", "type": "string", "desc": "The part of VI:MP's interface this resource's page draws: 'chat' or 'playerlist'."}
+      ],
+      "returns": [{"type": "boolean", "desc": "False when there is no such part or this resource has no page."}],
+      "summary": "This resource's ui_page draws a part of VI:MP's interface instead of the default page.",
+      "notes": "The page says vimp-ready once it is loaded and VI:MP then tells it what to show: docs/UI.md, A page of your own. Guard the call for older clients.",
+      "example": "if SetVimpInterfacePage then SetVimpInterfacePage('chat') end"
     },
     {
       "name": "SetNuiFocusKeepInput",
