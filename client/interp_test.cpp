@@ -533,6 +533,20 @@ int main(int argc, char** argv) {
             }
             return most;
         };
+        // On foot: the game's own steps, at its player's speed, for the 66 ms it runs.
+        auto onFoot = [](float speed, int frameMs, bool help) {
+            float gap = 0;
+            for (int t = 0; t < 8000; t += frameMs) {
+                gap += speed * frameMs * 0.001f;
+                const float step = std::min(frameMs * 0.001f, 0.066f);
+                if (help) gap -= gap * interp::leftOutPart(gap, speed, interp::leftOut(frameMs, step), 0.8f);
+                gap = std::max(0.0f, gap - speed * step);
+            }
+            return gap;
+        };
+        check(onFoot(1.9f, 150, false) > 5.0f && onFoot(1.9f, 150, true) < 0.2f && onFoot(1.9f, 33, true) < 0.1f,
+              "one on foot keeps up as well; before, it fell a metre a second behind");
+        check(interp::leftOutPart(1, 1.4f, 0.084f) == 0, "a car at a walking pace is left to its wheels");
         check(behind(25, 150, false) > 9.0f, "the fault: over 9 m behind at 7 frames a second");
         for (int ms : {33, 66, 80, 100, 150, 200})
             check(behind(25, ms, true) <= 25 * ms * 0.001f + 0.05f, "no further behind than the frame itself");

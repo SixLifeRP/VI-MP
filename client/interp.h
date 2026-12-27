@@ -353,7 +353,9 @@ inline float wakeFraction(float gap, float speed, uint64_t frameMs, bool bike = 
 
 // The game moves its world by at most some 0.06 s a frame, however long the frame took. Below 16 frames a second a copy
 // driven by its velocity so covers less ground than its driver, frame after frame: at 6 to 9 frames a second and 25 m/s it
-// was 7 to 11 m behind for 5 s, 17 at most (a real player's log, 2026-12-27). The seconds the game left out of this frame:
+// was 7 to 11 m behind for 5 s, 17 at most (a real player's log, 2026-12-27). So does one on foot, whose steps are the
+// game's: 0.9 m/s for a player who walked at 1.9. The game's clock moved 67 ms at most over 57 frames of a second or more.
+// The seconds the game left out of this frame:
 // its own step (GET_FRAME_TIME) against the time that went by. None at a usual rate, nor after a stop of the whole game.
 inline float leftOut(uint64_t frameMs, float gameStep) {
     if (frameMs < 55 || frameMs > 600 || !(gameStep > 0.0f)) return 0.0f;
@@ -362,9 +364,9 @@ inline float leftOut(uint64_t frameMs, float gameStep) {
 }
 
 // The part of its gap to its pose a copy at `speed` is moved in this frame for that time. Its velocity does the rest, so it
-// never goes past its pose.
-inline float leftOutPart(float gap, float speed, float left) {
-    if (!(gap > 0.05f) || !(left > 0.0f) || !(speed > 2.0f)) return 0.0f;
+// never goes past its pose. `from`: the slowest speed it is done at (a person walks at 1.4 m/s).
+inline float leftOutPart(float gap, float speed, float left, float from = 2.0f) {
+    if (!(gap > 0.05f) || !(left > 0.0f) || !(speed > from)) return 0.0f;
     return std::min(1.0f, speed * left / gap);
 }
 

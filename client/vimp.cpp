@@ -631,6 +631,7 @@ void forget(uint16_t id);
 
 FILE* g_log = nullptr;
 bool g_logJoined = false;     // this log cannot be attributed to a server before WELCOME
+float g_leftOut = 0.0f;    // the seconds the game's own step left out of this frame (interp::leftOut): a slow PC
 const char* g_step = "";   // what tick() is doing now, for the "pause:", "hang:" and "crash:" lines
 // vimp.log, or VIMP_LOG / log= (several games of one folder each keep their own, e.g. vimp-Larp 2.log).
 std::string g_logName = "vimp.log";
@@ -1482,6 +1483,8 @@ struct Remote : anim::CopyFight {
     // a copy that is "off" lags, runs ahead or cuts corners.
     struct MoveStats {
         int n = 0, places = 0, rateN = 0, caught = 0;
+        int leftOut = 0;  // frames longer than the game's step it was moved on for, and how far (interp::leftOut)
+        double leftOutM = 0;
         int orders = 0, held = 0, slowOrders = 0;      // walk orders given, held back, given as it went slow
         int heldBase = -1, slowBase = -1;
         double behindSum = 0, besideSum = 0, rateSum = 0;
@@ -7580,6 +7583,20 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
         if (worked && !trust.works())
             logf("glide: copies that are moved as they sprint slow down here (%d times, %d not): none is moved any more", trust.lost, trust.kept);
     }
+    // This frame took longer than the game steps in one (a slow PC): its legs did not go as far as its player did meanwhile.
+    {
+        const bool told = onFoot && g_leftOut > 0.0f && o.behind > 0.1f && !o.place && !brakes && !mayStop && !rm.psStopping && !rm.meleeOn && !rm.jumpAnim &&
+                          !rm.inPlace.on && !rm.gapGlide.on && now - rm.lastJump > 1500;
+        if (told) {
+            const float d[3] = {p.pos[0] - curA[0], p.pos[1] - curA[1], p.pos[2] - curA[2]}, off = std::hypot(d[0], d[1]);
+            const float part = interp::leftOutPart(off, std::fmin(spNow, newestSp), g_leftOut, 0.8f);
+            if (part > 0.0f && pedOrdersOk(rm.ped)) {
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(curA[0] + d[0] * part, curA[1] + d[1] * part, curA[2] + d[2] * part), TRUE, TRUE, FALSE, -1.0f);
+                ++rm.diagMove.leftOut;
+                rm.diagMove.leftOutM += off * part;
+            }
+        }
+    }
     // It runs, told to go as fast as it can, and stays far slower than its player (gait.h, SlowRun).
     if (rm.kind == ENTITY_PLAYER && id != kMirrorId) {
         const bool told = runner && rm.psAt && !brakes && !aimHolds && !rm.psStopping && o.behind > 0.3f && std::fmin(spNow, newestSp) > gait::SlowRun::kPlayerMps;
@@ -8841,7 +8858,12 @@ std::string moveText(const Remote& rm) {
                   m.blendN ? m.blendSum / m.blendN : 0.0,
                   rm.psGiven, rm.psKept, rm.psDead, rm.follow.snaps, rm.psWhy[0], rm.psWhy[1], rm.psWhy[2], rm.psWhy[3], rm.psWhy[4],
                   rm.psWhy[5], rm.psWhy[6], rm.psReset[0], rm.psReset[1], rm.psReset[2]);
-    return b;
+    std::string s = b;
+    if (m.leftOut) {
+        std::snprintf(b, sizeof b, " | %d frames longer than the game's step: moved %.1f m for them", m.leftOut, m.leftOutM);
+        s += b;
+    }
+    return s;
 }
 
 // sync_log: every 10 s, per remote player, what its stream did and how it was drawn: poses a second and the sender's
@@ -11415,6 +11437,7 @@ void tickBody() {
     }
     g_step = "pause";
     pausekeep::step(me, now);
+    g_leftOut = g_passGap >= 55 ? interp::leftOut(g_passGap, MISC::GET_FRAME_TIME()) : 0.0f;
     g_step = "receive";
     receiveAll(now);
     devToolsStep();  // the server may just have said it
