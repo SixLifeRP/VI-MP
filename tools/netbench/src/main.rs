@@ -12,6 +12,7 @@
 //!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]
 //!   vimp-netbench --pings 30,100,200 [--play game|KEY=VALUE,...]... [--matrix] [--seeds N] (mixed.rs)
 
+mod host_stats;
 mod mixed;
 mod net;
 mod play;
@@ -54,6 +55,7 @@ struct Opts {
     fps: (f64, f64),
     instant: bool,
     csv: bool,
+    host_stats: bool,
     // Phase 0 options (N1..N12). The server has batching, quantized poses, the priority scheduler, the retransmit
     // timer and the session token always on; these say what the simulated clients ask for (a client that asks for
     // nothing is an old one, served as before) and which retransmit timer they run.
@@ -98,6 +100,7 @@ impl Default for Opts {
             fps: (45.0, 90.0),
             instant: true,
             csv: false,
+            host_stats: false,
             net_batch: false,
             rto: false,
             fast_retransmit: false,
@@ -130,8 +133,22 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--synctest" => o.suite = Some(v()?.parse()?),
             "--pings" => {
+                if !o.mix.links.is_empty() { return Err("--pings and --links are mutually exclusive".into()); }
                 let list: Result<Vec<u64>, _> = v()?.split(',').map(str::parse).collect();
                 o.mix.pings = list.ok().filter(|l| l.iter().all(|p| *p <= 1000)).ok_or("--pings MS,MS,... (round trips, up to 1000)")?;
+            }
+            "--links" => {
+                if !o.mix.pings.is_empty() { return Err("--pings and --links are mutually exclusive".into()); }
+                let list: Option<Vec<(u64,u64)>> = v()?.split(',').map(|pair| {
+                    let (up, down) = pair.split_once(':')?;
+                    let (up, down) = (up.parse::<u64>().ok()?, down.parse::<u64>().ok()?);
+                    (up <= 1000 && down <= 1000 && up + down <= 1000).then_some((up, down))
+                }).collect();
+                o.mix.links = list.filter(|l| !l.is_empty() && l.iter().collect::<std::collections::BTreeSet<_>>().len() == l.len()).ok_or("--links UP:DOWN,... (unique pairs in ms, combined RTT up to 1000)")?;
+                // Preserve the mixed report grouping by class, even when RTT is equal.
+                o.mix.pings = o.mix.links.iter().map(|(up, down)| up + down).collect();
+                // Force distinct pair labels into the matrix rather than ambiguous totals.
+                o.mix.matrix = true;
             }
             "--jitter-pct" => o.mix.jitter_pct = v()?.parse().map_err(|_| "--jitter-pct N")?,
             "--loss-pct" => o.mix.loss_pct = v()?.parse().map_err(|_| "--loss-pct N")?,
@@ -158,6 +175,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
+            "--host-stats" => o.host_stats = true,
             // What the server and a current game now run: N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
             "--phase0" => {
                 o.net_batch = true;
@@ -199,6 +217,9 @@ fn parse_args() -> Result<Opts, String> {
     }
     if o.players < 2 || o.players > 250 {
         return Err("--players 2..250".into());
+    }
+    if o.host_stats && (!o.mix.pings.is_empty() || !(1..=600).contains(&o.secs) || !(1..=128).contains(&o.tick)) {
+        return Err("--host-stats requires the profile or synctest mode, 1..600 seconds and 1..128 tick Hz".into());
     }
     if !o.mix.pings.is_empty() {
         if o.suite.is_some() || o.npcs + o.traffic + o.parked > 0 || o.churn || o.delay.is_some() {
@@ -328,6 +349,7 @@ struct Run {
     opts: Opts,
     stats: Stats,
     server_us: u128,
+    host: host_stats::HostStats,
     measuring: bool,
     /// Player id -> index in `pl`.
     by_id: BTreeMap<u16, usize>,
@@ -427,6 +449,7 @@ impl Run {
             opts: opts.clone(),
             stats: Stats::default(),
             server_us: 0,
+            host: host_stats::HostStats::default(),
             measuring: false,
             by_id: BTreeMap::new(),
         }
@@ -516,7 +539,11 @@ impl Run {
         // The tick on the exact rate (128 Hz: 7 or 8 ms), as the server's loop does it in microseconds.
         let hz = self.opts.tick.max(1) as u64;
         if now == 0 || now * hz / 1000 != (now - 1) * hz / 1000 {
+            let tick_start = (self.measuring && self.opts.host_stats).then(Instant::now);
             self.core.step(now);
+            if let Some(start) = tick_start {
+                self.host.record_tick(start.elapsed().as_secs_f64() * 1000.0, hz);
+            }
         }
         let out = self.core.take_out();
         if self.measuring {
@@ -534,6 +561,7 @@ impl Run {
             self.pl[i].next_frame = now + (self.pl[i].frame_ms + jitter).max(5.0) as u64;
             self.frame(i);
         }
+        self.host.sample(now);
         self.now += 1;
     }
 
@@ -778,6 +806,7 @@ struct Outcome {
     up_dps: f32,
     down_dps: f32,
     server_ms_per_s: f32,
+    host: Option<host_stats::Summary>,
 }
 
 fn run(opts: &Opts, prof: Profile) -> Outcome {
@@ -796,12 +825,14 @@ fn run(opts: &Opts, prof: Profile) -> Outcome {
     }
     // Measure.
     r.measuring = true;
+    if opts.host_stats { r.host.start(r.now); }
     let start = r.now;
     for _ in 0..opts.secs * 1000 {
         r.step(n);
     }
     let secs = (r.now - start) as f32 / 1000.0;
     r.measuring = false;
+    let host = r.host.finish();
     // A late joiner: how long until it holds every other player's name, look and outfit.
     let late = n;
     let join_start = r.now;
@@ -860,6 +891,7 @@ fn run(opts: &Opts, prof: Profile) -> Outcome {
         up_dps: mean(&up_d),
         down_dps: mean(&down_d),
         server_ms_per_s: r.server_us as f32 / 1000.0 / secs,
+        host,
     }
 }
 
@@ -872,9 +904,9 @@ fn main() {
             }
             eprintln!(
                 "vimp-netbench [--synctest SUITE] [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
-                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--phase0] \
+                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--host-stats] [--phase0] \
                  [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]\n\
-                 vimp-netbench --pings MS,MS,... [--jitter-pct N] [--loss-pct N] [--play game|KEY=VALUE,...]... [--matrix] [--seeds N]"
+                 vimp-netbench --pings MS,MS,... | --links UP:DOWN,... [--jitter-pct N] [--loss-pct N] [--play game|KEY=VALUE,...]... [--matrix] [--seeds N]"
             );
             std::process::exit(2);
         }
@@ -889,11 +921,12 @@ fn main() {
     }
     let delay = opts.delay.map(|d| format!("{d} ms")).unwrap_or("adaptive".into());
     let relay = if opts.instant { "instant" } else { "tick" };
-    let head = [
+    let mut head = vec![
         "profile", "players", "err_p50_m", "err_p95_m", "foot_p95_m", "car_p95_m", "err_max_m", "lag_p50_m", "delay_ms", "past_newest_%", "jumps_min",
         "event_p50_ms", "event_p99_ms", "join_ms", "up_kbps", "down_kbps", "down_kbps_max", "up_dgram_s", "down_dgram_s",
         "server_ms_s",
     ];
+    if opts.host_stats { head.extend(host_stats::HEADER); }
     if opts.csv {
         println!("{}", head.join(","));
     } else {
@@ -906,7 +939,7 @@ fn main() {
     }
     for p in &opts.profiles {
         let r = run(&opts, *p);
-        let cells = [
+        let mut cells = vec![
             r.profile.to_string(),
             r.players.to_string(),
             format!("{:.3}", r.err_p50),
@@ -928,6 +961,7 @@ fn main() {
             format!("{:.0}", r.down_dps),
             format!("{:.1}", r.server_ms_per_s),
         ];
+        if let Some(host) = r.host { cells.extend(host.cells()); }
         if opts.csv {
             println!("{}", cells.join(","));
         } else {

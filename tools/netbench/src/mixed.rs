@@ -33,6 +33,8 @@ const CAR: u16 = 1000;
 pub struct Mix {
     /// Round trips (ms), dealt out to the players in turn.
     pub pings: Vec<u64>,
+    /// Explicit uplink/downlink pairs. Empty keeps the historical symmetric profile.
+    pub links: Vec<(u64, u64)>,
     /// Of the one-way time, in percent: each datagram takes up to this much more.
     pub jitter_pct: u64,
     /// Each way, in percent.
@@ -44,7 +46,25 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Self {
-        Mix { pings: Vec::new(), jitter_pct: 10, loss_pct: 1.0, seeds: 1, plays: Vec::new(), matrix: false }
+        Mix { pings: Vec::new(), links: Vec::new(), jitter_pct: 10, loss_pct: 1.0, seeds: 1, plays: Vec::new(), matrix: false }
+    }
+}
+
+impl Mix {
+    fn one_way(&self, class: usize) -> (u64, u64) {
+        self.links.get(class).copied().unwrap_or_else(|| {
+            let half = self.pings[class] / 2;
+            (half, half)
+        })
+    }
+
+    fn label(&self, class: usize) -> String {
+        if self.links.is_empty() {
+            self.pings[class].to_string()
+        } else {
+            let (up, down) = self.one_way(class);
+            format!("{up}:{down}")
+        }
     }
 }
 
@@ -607,8 +627,8 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
     let mut pl: Vec<Player> = (0..n)
         .map(|i| {
             let (class, car) = role(i, mix.pings.len());
-            let one_way = mix.pings[class] / 2;
-            let line = Profile {
+            let (up_ms, down_ms) = mix.one_way(class);
+            let line = |one_way| Profile {
                 name: "mixed",
                 delay_ms: one_way,
                 jitter_ms: one_way * mix.jitter_pct / 100,
@@ -626,8 +646,8 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
             let mut own = Rng::new(seed * 104_729 + i as u64 * 31 + 7);
             Player {
                 cl,
-                up: Link::new(line, true, seed * 1000 + i as u64 * 2 + 1),
-                down: Link::new(line, false, seed * 1000 + i as u64 * 2 + 2),
+                up: Link::new(line(up_ms), true, seed * 1000 + i as u64 * 2 + 1),
+                down: Link::new(line(down_ms), false, seed * 1000 + i as u64 * 2 + 2),
                 car,
                 way: if car { drive(&mut own, total + 1) } else { walk(&mut own, total + 1) },
                 skew: 1_000_000 * (i as u64 + 1) + 37,
@@ -841,6 +861,7 @@ pub fn report(opts: &Opts, mix: &Mix) {
         c
     };
     if !opts.csv {
+        if !mix.links.is_empty() { println!("One-way links (up:down milliseconds): {:?}", mix.links); }
         println!(
             "vimp-netbench --pings: {} players, pings {:?} ms, jitter {} %, loss {} %, {} poses/s, {} s, seeds {}-{}\n",
             opts.players, mix.pings, mix.jitter_pct, mix.loss_pct, opts.pose_hz, opts.secs, opts.seed, opts.seed + mix.seeds - 1
@@ -884,7 +905,8 @@ pub fn report(opts: &Opts, mix: &Mix) {
         return;
     }
     println!();
-    head(&["pose_hz", "play", "what", "drawn_ping", "watching_ping", "off_p50_m", "off_p95_m", "astray_p95_m", "wobble_p95", "steps_min", "behind_ms", "past_ms"], opts.csv);
+    let (drawn, watching) = if mix.links.is_empty() { ("drawn_ping", "watching_ping") } else { ("drawn_up:down_ms", "watching_up:down_ms") };
+    head(&["pose_hz", "play", "what", drawn, watching, "off_p50_m", "off_p95_m", "astray_p95_m", "wobble_p95", "steps_min", "behind_ms", "past_ms"], opts.csv);
     for (v, play) in mix.plays.iter().enumerate() {
         for car in [true, false] {
             for (s, r) in (0..mix.pings.len()).flat_map(|s| (0..mix.pings.len()).map(move |r| (s, r))) {
@@ -894,8 +916,8 @@ pub fn report(opts: &Opts, mix: &Mix) {
                         opts.pose_hz.to_string(),
                         play.name.clone(),
                         if car { "car" } else { "foot" }.into(),
-                        mix.pings[s].to_string(),
-                        mix.pings[r].to_string(),
+                        mix.label(s),
+                        mix.label(r),
                         format!("{:.2}", c.off.pct(0.5)),
                         format!("{:.2}", c.off.pct(0.95)),
                         format!("{:.2}", c.astray.pct(0.95)),
@@ -915,6 +937,29 @@ pub fn report(opts: &Opts, mix: &Mix) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn midpoint_clock_has_opposite_bias_on_equal_rtt_asymmetric_lines() {
+        let mut fast_up = vimp_proto::ClockSync::default();
+        let mut fast_down = vimp_proto::ClockSync::default();
+        // No clock offset, no server processing or jitter: the reply's
+        // server timestamp is on arrival of the outgoing leg.
+        fast_up.on_pong(0, 20, 100);
+        fast_down.on_pong(0, 80, 100);
+        assert_eq!(fast_up.rtt_ms, Some(100));
+        assert_eq!(fast_down.rtt_ms, Some(100));
+        assert_eq!(fast_up.offset, Some(-30));
+        assert_eq!(fast_down.offset, Some(30));
+    }
+
+    #[test]
+    fn one_way_profiles_distinguish_equal_round_trips() {
+        let m = Mix { pings: vec![100,100,100], links: vec![(20,80),(50,50),(80,20)], ..Mix::default() };
+        assert_eq!((m.one_way(0), m.one_way(1), m.one_way(2)), ((20,80),(50,50),(80,20)));
+        assert_eq!(m.label(0), "20:80");
+        let legacy = Mix { pings: vec![100,101], ..Mix::default() };
+        assert_eq!(legacy.one_way(0), (50,50));
+        assert_eq!(legacy.one_way(1), (50,50)); // preserve historical rounding
+    }
     fn mix(pings: &[u64], plays: &[&str]) -> Mix {
         Mix { pings: pings.to_vec(), plays: plays.iter().map(|p| p.parse().unwrap()).collect(), ..Mix::default() }
     }

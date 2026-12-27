@@ -323,3 +323,53 @@ Loop ms/s times the bench's arrival handling (including clients), server polling
 ticks per simulated second, not CPU utilization. Drops are server flood counters from
 startup. No recorded ground truth exists for these actions, so the report omits position
 error. This does not verify the visual result, vehicle rendering or game physics.
+
+## Host timing and resource observations
+
+Use the existing bench, with no resource or game installation:
+
+```sh
+cargo build --release --locked -p vimp-netbench
+for n in 64 128 200; do
+  target/release/vimp-netbench --synctest mixed --players "$n" --phase0 --pose-hz 30 --tick 20 --profile normal --seed 1 --secs 15 --csv --host-stats
+done
+```
+
+The synchronization suite supports up to 200 bots; the regular simulation supports up to 250. Do not raise the
+limits solely to produce a benchmark score. Use the same flags (including host stats), seeds, hardware and
+build configuration for paired comparisons, and repeat for `bad` and different seeds.
+
+`--host-stats` appends columns to the existing CSV/table (default output unchanged); it is supported in ordinary
+profile and Synctest modes, for runs of 1–600 measured seconds and 1–128 tick Hz. Mixed-ping playback mode
+rejects the flag instead of silently reporting a different scope:
+
+- `core_tick_samples`, `core_tick_p95_ms`, `core_tick_p99_ms`, `core_tick_max_ms`: wall time of individual
+  `Core::step` calls, nearest-rank percentiles. `core_tick_over_budget` counts calls exceeding the nominal
+  interval (1000 / tick rate). It does not include socket scheduling, UDP processing or the entire server loop.
+- `process_wall_s`, `process_cpu_ms`, `process_cpu_pct_one_core`: elapsed host duration and cumulative
+  process user+system CPU for the measured interval (100% means one logical core). CPU includes all simulated
+  clients, network, statistics and server work, not standalone server CPU utilization.
+- `process_rss_start_mib`, `process_rss_sample_peak_mib`, `process_rss_end_mib`: total process RSS at
+  measurement boundaries and sampled every 250 simulated milliseconds; sampled peak is not the OS lifetime high
+  water mark. CPU and RSS come from Linux /proc and are NA where unavailable (including macOS/Windows in this
+  initial adapter). Missing values are not zero.
+
+Warm-up and the late joiner's later measurement do not contribute to host statistics. The sampling itself adds
+small overhead: treat these as instrumentation and report the run's settings and platform, not as a guarantee
+of capacity. For dedicated-server-only CPU/RSS and tick scheduling, run a separate matching server and actual
+loopback bot clients; this in-process benchmark does not replace that test or in-game visual QA.
+
+### Equal round trips, different paths
+
+`--links UP:DOWN,...` selects the same mixed-ping benchmark with separate one-way milliseconds (up + down
+≤1000). It automatically prints the per-class matrix with explicit up:down labels, so classes with
+identical RTT aren't merged. Each direction has its own existing seeded link; jitter is applied as a percentage
+of that direction's delay, loss remains configured per direction with the same percentage.
+
+```sh
+target/release/vimp-netbench --links 20:80,50:50,80:20 --players 24 --secs 15 --seed 1 --seeds 4 --jitter-pct 10 --loss-pct 1
+```
+
+Compare sender/observer pairs, then reverse roles. This tests modeled asymmetric latency, not measured Internet
+one-way delay. The historical `--pings` output and behavior are unchanged. Loss recovery and visible gameplay
+still require separate checks.

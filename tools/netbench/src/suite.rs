@@ -31,7 +31,9 @@ impl Run {
 }
 
 pub(super) fn report(opts: &Opts, suite: Suite) {
-    println!("suite,profile,seed,players,joined,cars,secs,up_kbps,down_kbps,delay_ms,delay_p95_ms,past_newest_pct,frames,loop_ms_s,dropped_moves,dropped_nodes");
+    let prefix = "suite,profile,seed,players,joined,cars,secs,up_kbps,down_kbps,delay_ms,delay_p95_ms,past_newest_pct,frames,loop_ms_s,dropped_moves,dropped_nodes";
+    if opts.host_stats { println!("{prefix},{}", super::host_stats::HEADER.join(",")); }
+    else { println!("{prefix}"); }
     for &profile in &opts.profiles {
         let mut r = Run::new(opts, profile);
         let n = opts.players;
@@ -44,9 +46,12 @@ pub(super) fn report(opts: &Opts, suite: Suite) {
         }
         assert_eq!(r.by_id.len(), n, "not all bots joined before measurement");
         r.measuring = true;
+        if opts.host_stats { r.host.start(r.now); }
         for _ in 0..opts.secs * 1000 {
             r.step(n);
         }
+        r.measuring = false;
+        let host = r.host.finish();
         let cars = r.pl.iter().take(n).filter(|p| !p.cl.mine.is_empty()).count();
         let expected = r.lanes.iter().filter(|lane| lane.kind.has_car()).count();
         assert_eq!(cars, expected, "missing vehicle claims");
@@ -54,9 +59,11 @@ pub(super) fn report(opts: &Opts, suite: Suite) {
         assert!(s.frames > 0, "no remote player frames");
         let kbps = |bytes: &[u64]| bytes[..n].iter().sum::<u64>() as f64 * 0.008 / n as f64 / opts.secs as f64;
         let delay = s.delay.iter().map(|&x| f64::from(x)).sum::<f64>() / s.frames as f64;
-        println!("{suite:?},{},{},{n},{},{cars},{},{:.2},{:.2},{delay:.2},{:.2},{:.3},{},{:.2},{},{}",
+        let row = format!("{suite:?},{},{},{n},{},{cars},{},{:.2},{:.2},{delay:.2},{:.2},{:.3},{},{:.2},{},{}",
             profile.name, opts.seed, r.by_id.len(), opts.secs, kbps(&s.up_bytes), kbps(&s.down_bytes),
             pct(&mut s.delay, 0.95), 100.0 * s.past_newest as f64 / s.frames as f64, s.frames,
             r.server_us as f64 / 1000.0 / opts.secs as f64, r.core.flood.moves_dropped, r.core.flood.nodes_dropped);
+        if let Some(host) = host { println!("{row},{}", host.cells().join(",")); }
+        else { println!("{row}"); }
     }
 }
