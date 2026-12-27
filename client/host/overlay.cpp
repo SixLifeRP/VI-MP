@@ -43,6 +43,7 @@
 
 #include "internal.h"
 #include "host.h"
+#include "../plainface.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -329,7 +330,7 @@ IDWriteTextFormat* format(IDWriteFactory* dw, float px, int align) {
         g_formats.clear();
     }
     IDWriteTextFormat* fmt = nullptr;
-    if (FAILED(dw->CreateTextFormat(mono ? L"Consolas" : L"Segoe UI", nullptr,
+    if (FAILED(dw->CreateTextFormat(mono ? plainface::mono() : plainface::text(), nullptr,
                                     mono ? DWRITE_FONT_WEIGHT_NORMAL : DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                                     DWRITE_FONT_STRETCH_NORMAL, key.first / 8.f, L"en-us", &fmt)))
         return nullptr;
@@ -562,7 +563,7 @@ struct SoftText {
             }
             HFONT f = CreateFontW(-px, 0, 0, 0, mono ? FW_NORMAL : FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                   CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                                  mono ? FIXED_PITCH | FF_MODERN : DEFAULT_PITCH | FF_SWISS, mono ? L"Consolas" : L"Segoe UI");
+                                  mono ? FIXED_PITCH | FF_MODERN : DEFAULT_PITCH | FF_SWISS, mono ? plainface::mono() : plainface::text());
             it = fonts.emplace(key, f).first;
         }
         SelectObject(dc, it->second);

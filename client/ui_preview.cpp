@@ -43,8 +43,11 @@ void vimp::gamehost::GameRenderer::rect(float x, float y, float w, float h, uint
 void vimp::gamehost::GameRenderer::text(const char* utf8, float x, float y, float size, uint32_t rgba, int align) {
     // the host's face is Segoe UI SemiBold (kit::plainMeasure measures with it), drawn as typographic text.
     // The F8 console asks for the fixed-width one.
-    Gdiplus::FontFamily fam(align & kMono ? L"Consolas" : L"Segoe UI Semibold");
-    Gdiplus::Font f(fam.IsAvailable() ? &fam : Gdiplus::FontFamily::GenericSansSerif(), size * g_h, Gdiplus::FontStyleRegular,
+    const Gdiplus::FontFamily semi(L"Segoe UI Semibold"), other(plainface::text()), fixed(plainface::mono());
+    const Gdiplus::FontFamily& fam = align & kMono ? fixed : semi.IsAvailable() ? semi : other;
+    const bool bold = &fam == &other && other.IsStyleAvailable(Gdiplus::FontStyleBold);
+    Gdiplus::Font f(fam.IsAvailable() ? &fam : Gdiplus::FontFamily::GenericSansSerif(), size * g_h,
+                    bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
                     Gdiplus::UnitPixel);
     Gdiplus::SolidBrush b(colour(rgba));
     std::wstring w = kit::wide(utf8);

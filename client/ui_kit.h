@@ -13,6 +13,7 @@
 // Everything is in pixels of the game window; `U` is one pixel of the 1080p design.
 #pragma once
 #include "gamehost/renderer.h"
+#include "plainface.h"
 #include "wanted.h"
 #include <objidl.h>
 namespace Gdiplus { using std::max; using std::min; }
@@ -144,12 +145,16 @@ inline bool init() {
             found = f != nullptr;
             break;
         }
-        if (!found || !f->IsStyleAvailable(want[i].style)) {
+        // Wine 11 has any face of weight 700 and up as a bold one: ExtraBold is "Bold" there and Black Italic "Bold
+        // Italic", where Windows (and Wine 9) say Regular and Italic. The face is the same one.
+        int style = want[i].style;
+        if (found && !f->IsStyleAvailable(style)) style ^= Gdiplus::FontStyleBold;
+        if (!found || !f->IsStyleAvailable(style)) {
             say("ui: font family not found: " + narrow(want[i].family));
             return false;
         }
         g_family[i] = f;
-        g_style[i] = want[i].style;
+        g_style[i] = style;
     }
     UINT n = 0, bytes = 0;
     Gdiplus::GetImageEncodersSize(&n, &bytes);
@@ -1015,7 +1020,7 @@ inline void chatNote(const std::string& tag, const std::string& body, uint32_t c
     chatPush(std::move(l));
 }
 
-// Text in the host's own face (Segoe UI SemiBold), for what players type: every new string drawn with `text`
+// Text in the host's own face (Segoe UI SemiBold; plainface.h where there is none), for what players type: every new string drawn with `text`
 // costs a texture that is never freed, and a chat or its entry line makes new strings all the time.
 inline std::map<std::string, float> g_plainAdv;
 inline Gdiplus::FontFamily* g_segoe = nullptr;
@@ -1028,9 +1033,19 @@ inline float plainMeasure(const std::string& s, float size) {
     if (it != g_plainAdv.end()) return it->second;
     float a = 0.5f * px * static_cast<float>(wide(s).size());
     if (init()) {
-        if (!g_segoe) g_segoe = new Gdiplus::FontFamily(L"Segoe UI Semibold");
+        static int style = Gdiplus::FontStyleRegular;
+        if (!g_segoe) {
+            g_segoe = new Gdiplus::FontFamily(L"Segoe UI Semibold");
+            if (!g_segoe->IsAvailable()) {
+                // The overlay asks for semibold: of these faces that is the bold one.
+                delete g_segoe;
+                g_segoe = new Gdiplus::FontFamily(plainface::text());
+                if (g_segoe->IsStyleAvailable(Gdiplus::FontStyleBold)) style = Gdiplus::FontStyleBold;
+                say("ui: the chat's face here is " + narrow(plainface::text()));
+            }
+        }
         if (g_segoe->IsAvailable()) {
-            Gdiplus::Font font(g_segoe, static_cast<Gdiplus::REAL>(px), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font font(g_segoe, static_cast<Gdiplus::REAL>(px), style, Gdiplus::UnitPixel);
             Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
             fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
             Gdiplus::RectF box;
@@ -1075,12 +1090,12 @@ inline float monoMeasure(const std::string& s, float size) {
     static int there = -1;
     static Gdiplus::FontFamily* family = nullptr;
     if (there < 0 && init()) {
-        family = new Gdiplus::FontFamily(L"Consolas");
-        there = family->IsAvailable();
-        if (!there) say("ui: no Consolas here: the console uses the face of the chat");
+        family = new Gdiplus::FontFamily(plainface::mono());
+        there = family->IsAvailable() ? wcscmp(plainface::mono(), L"Consolas") == 0 ? 1 : 2 : 0;
+        if (there != 1) say("ui: no Consolas here: the console's face is " + narrow(plainface::mono()));
     }
     if (there == 0) return plainMeasure(s, px);
-    if (ascii || there < 0) return 0.5498f * px * static_cast<float>(wide(s).size());
+    if ((ascii && there == 1) || there < 0) return 0.5498f * px * static_cast<float>(wide(s).size());
     Gdiplus::Font font(family, px, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
     Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
     fmt.SetFormatFlags(fmt.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
