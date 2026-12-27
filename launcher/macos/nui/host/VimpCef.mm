@@ -65,7 +65,7 @@ bool usePixels = false;
 /// screen's: asked for 60 pictures a second it gave a page 27 to 43 (macOS 26, M1).
 NSHashTable<VimpCefView*>* const views = [NSHashTable weakObjectsHashTable];
 std::atomic<bool> ticking{false};
-NSInteger ownClock = 0;  // pictures a second by Chromium's timer instead, to measure with (VIMP_NUI_CEF_FPS)
+bool ownClock = false;  // no screen to ask: better Chromium's timer than no picture
 
 CVReturn onScreen(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp*, CVOptionFlags, CVOptionFlags*, void*) {
     if (ticking.exchange(true)) return kCVReturnSuccess;  // the main thread is behind: never queue up
@@ -187,7 +187,7 @@ public:
         return true;
     }
 
-    // Where the page may go: its own files. Frames in it may show the web, as with WebKit.
+    // Where the page may go: its own files. Frames in it may show the web.
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool gesture,
                         bool) override {
         CefURLParts parts;
@@ -401,12 +401,12 @@ struct Pictures {
     CefWindowInfo window;
     window.SetAsWindowless(nullptr);
     window.shared_texture_enabled = !usePixels;
-    window.external_begin_frame_enabled = ownClock <= 0;
+    window.external_begin_frame_enabled = !ownClock;
     CefBrowserSettings settings;
     // The most it may give. With the screen as the clock it has to be above the screen's rate, or Chromium drops
     // pictures that come a moment early.
     const NSInteger screen = std::max<NSInteger>(NSScreen.screens.firstObject.maximumFramesPerSecond, 60);
-    settings.windowless_frame_rate = static_cast<int>(ownClock > 0 ? ownClock : 2 * screen);
+    settings.windowless_frame_rate = static_cast<int>(2 * screen);
     settings.background_color = 0;
     auto extra = CefDictionaryValue::Create();
     if (script) extra->SetString(kScript, utf8(script));
@@ -429,7 +429,7 @@ struct Pictures {
 }
 
 - (void)tick {
-    if (_browser && _shown) _browser->GetHost()->SendExternalBeginFrame();
+    if (_browser && _shown && !ownClock) _browser->GetHost()->SendExternalBeginFrame();
 }
 
 - (void)place {
@@ -465,7 +465,6 @@ struct Pictures {
 
 - (void)accelerated:(IOSurfaceRef)from visible:(CefRect)visible popup:(BOOL)popup {
     if (_closed || !from) return;
-    const CFTimeInterval began = CACurrentMediaTime();
     IOSurfaceRef to = (popup ? _popupPictures : _pagePictures).take(visible.width, visible.height);
     id<MTLTexture> source = textureOf(from, MTLTextureUsageShaderRead);
     id<MTLTexture> target = to ? textureOf(to, MTLTextureUsageRenderTarget) : nil;
@@ -486,12 +485,10 @@ struct Pictures {
     // Chromium takes its picture back when this returns.
     [work waitUntilCompleted];
     if (work.status == MTLCommandBufferStatusCompleted) [self show:to popup:popup];
-    _copying += CACurrentMediaTime() - began;
 }
 
 - (void)pixels:(const void*)bytes width:(int)width height:(int)height popup:(BOOL)popup {
     if (_closed || !bytes) return;
-    const CFTimeInterval began = CACurrentMediaTime();
     IOSurfaceRef to = (popup ? _popupPictures : _pagePictures).take(width, height);
     if (!to || IOSurfaceLock(to, 0, nullptr) != kIOReturnSuccess) return;
     auto* out = static_cast<char*>(IOSurfaceGetBaseAddress(to));
@@ -499,7 +496,6 @@ struct Pictures {
     for (int y = 0; y < height; y++) std::memcpy(out + row * y, static_cast<const char*>(bytes) + wanted * y, wanted);
     IOSurfaceUnlock(to, 0, nullptr);
     [self show:to popup:popup];
-    _copying += CACurrentMediaTime() - began;
 }
 
 - (void)popupShown:(BOOL)shown {
@@ -586,12 +582,10 @@ static CefMouseEvent at(int x, int y, uint32_t flags) {
 }
 @end
 
-BOOL VimpCefStart(void) {
-    static CefScopedLibraryLoader loader;
-    if (!loader.LoadInMain()) return NO;
+BOOL VimpCefStart(NSString* framework) {
+    if (!cef_load_library(utf8([framework stringByAppendingPathComponent:@"Chromium Embedded Framework"]).c_str())) return NO;
     [VimpCefApplication sharedApplication];
-    usePixels = [NSProcessInfo.processInfo.environment[@"VIMP_NUI_CEF_PIXELS"] isEqualToString:@"1"] || !metal();
-    ownClock = [NSProcessInfo.processInfo.environment[@"VIMP_NUI_CEF_FPS"] integerValue];
+    usePixels = !metal();
     // Chromium keeps a lock and little else here; pages themselves stay in memory. It goes with the program.
     scratch = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"vimp-nui-cef-%d", getpid()]];
     if (![NSFileManager.defaultManager createDirectoryAtPath:scratch
@@ -603,16 +597,16 @@ BOOL VimpCefStart(void) {
     settings.windowless_rendering_enabled = true;
     settings.disable_signal_handlers = true;  // the host has its own (SIGTERM, SIGUSR1)
     settings.log_severity = LOGSEVERITY_WARNING;
+    CefString(&settings.framework_dir_path) = utf8(framework);  // the helpers get it on their command line
     CefString(&settings.root_cache_path) = utf8(scratch);
     CefString(&settings.log_file) = utf8([scratch stringByAppendingPathComponent:@"chromium.log"]);
     static char name[] = "vimp-nui-host";
     static char* arguments[] = {name, nullptr};
     if (!CefInitialize(CefMainArgs(1, arguments), settings, new App, nullptr)) return NO;
     static CVDisplayLinkRef screen = nullptr;
-    if (ownClock <= 0 && (CVDisplayLinkCreateWithActiveCGDisplays(&screen) != kCVReturnSuccess ||
-                          CVDisplayLinkSetOutputCallback(screen, onScreen, nullptr) != kCVReturnSuccess ||
-                          CVDisplayLinkStart(screen) != kCVReturnSuccess))
-        ownClock = 2 * 60;  // no screen to ask: better Chromium's clock than no picture
+    ownClock = CVDisplayLinkCreateWithActiveCGDisplays(&screen) != kCVReturnSuccess ||
+               CVDisplayLinkSetOutputCallback(screen, onScreen, nullptr) != kCVReturnSuccess ||
+               CVDisplayLinkStart(screen) != kCVReturnSuccess;
     return YES;
 }
 

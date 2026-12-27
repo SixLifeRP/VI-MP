@@ -335,15 +335,16 @@ private struct Version: Comparable {
     }
 }
 
-private enum Scratch {
+enum Scratch {
+    static let prefix = ".vimp-update-"
     static func make(in root: URL) throws -> URL {
-        let dir = root.appendingPathComponent(".vimp-update-" + UUID().uuidString, isDirectory: true)
+        let dir = root.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         return dir
     }
 }
 
-private enum Disk {
+enum Disk {
     static func statAt(_ url: URL) throws -> stat? {
         var info = stat()
         if lstat(url.path, &info) == 0 { return info }
@@ -376,7 +377,7 @@ private enum Disk {
     }
 }
 
-private enum Digest {
+enum Digest {
     static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
         digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -608,7 +609,7 @@ enum ClientReleaseURL {
     }
 }
 
-private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let original: URL
     private let destination: URL
     private let limit: Int64
@@ -617,17 +618,33 @@ private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unch
     private var task: URLSessionDownloadTask?
     private var cancelled = false
     private var result: Result<Void, Error>?
+    private let patience: TimeInterval
+    private let resumed: Data?
+    private let progress: (@Sendable (Int64) -> Void)?
 
-    private init(_ url: URL, to destination: URL, limit: Int64) {
+    private init(_ url: URL, to destination: URL, limit: Int64, patience: TimeInterval, resumed: Data?,
+                 progress: (@Sendable (Int64) -> Void)?) {
         original = url; self.destination = destination; self.limit = limit
+        self.patience = patience; self.resumed = resumed; self.progress = progress
     }
 
-    static func fetch(_ url: URL, to destination: URL, limit: Int64) async throws {
+    /// `patience`: seconds the whole download may take. A connection that breaks is tried again, `tries` times in all,
+    /// from where it stopped.
+    static func fetch(_ url: URL, to destination: URL, limit: Int64, patience: TimeInterval = 900, tries: Int = 1,
+                      progress: (@Sendable (Int64) -> Void)? = nil) async throws {
         guard ClientReleaseURL.allowed(url, from: url) else { throw ClientUpdater.Failure.unsafeURL }
-        let receiver = ReleaseDownload(url, to: destination, limit: limit)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { receiver.start($0) }
-        } onCancel: { receiver.cancel() }
+        var resumed: Data?
+        for attempt in 1... {
+            let receiver = ReleaseDownload(url, to: destination, limit: limit, patience: patience, resumed: resumed, progress: progress)
+            do {
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { receiver.start($0) }
+                } onCancel: { receiver.cancel() }
+            } catch let error as URLError where attempt < tries {
+                resumed = error.downloadTaskResumeData
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
+            }
+        }
     }
 
     private func start(_ continuation: CheckedContinuation<Void, Error>) {
@@ -635,12 +652,12 @@ private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unch
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 900
+        config.timeoutIntervalForResource = patience
         config.httpAdditionalHeaders = ["User-Agent": "VI-MP macOS Launcher"]
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         var request = URLRequest(url: original, cachePolicy: .reloadIgnoringLocalCacheData)
         if original.host == "api.github.com" { request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept") }
-        let download = session.downloadTask(with: request)
+        let download = resumed.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: request)
         if lock.withLock({
             guard !cancelled else { return false }
             completion = continuation
@@ -671,6 +688,8 @@ private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unch
         if totalBytesWritten > limit || totalBytesExpectedToWrite > limit {
             lock.withLock { result = .failure(ClientUpdater.Failure.tooLarge) }
             downloadTask.cancel()
+        } else {
+            progress?(totalBytesWritten)
         }
     }
 
@@ -679,7 +698,7 @@ private final class ReleaseDownload: NSObject, URLSessionDownloadDelegate, @unch
         let outcome: Result<Void, Error> = Result {
             guard let response = downloadTask.response as? HTTPURLResponse, let url = response.url,
                   ClientReleaseURL.allowed(url, from: original) else { throw ClientUpdater.Failure.unsafeURL }
-            guard response.statusCode == 200 else { throw ClientUpdater.Failure.http(response.statusCode) }
+            guard response.statusCode == 200 || (response.statusCode == 206 && resumed != nil) else { throw ClientUpdater.Failure.http(response.statusCode) }
             _ = try Disk.fileSize(location, limit: limit)
             try FileManager.default.moveItem(at: location, to: destination)
         }

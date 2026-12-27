@@ -1,11 +1,12 @@
-# Temporary, for one branch: builds the experimental Chromium page host for the Mac (launcher/macos/nui/cef) next to
-# the WebKit one, checks both and compares them. It publishes nothing and never touches the app or a release.
+# Temporary, for one branch: builds and tries the Mac page host with Chromium and packages the app. It publishes
+# nothing. To be deleted before a pull request.
 name: Mac pages with CEF (experiment)
 on:
   push:
     branches: [claude/project-thread-1v1zxp]
     paths:
-      - 'launcher/macos/nui/**'
+      - 'launcher/**'
+      - 'tools/package-macos-launcher.sh'
       - '.github/workflows/tmp-mac-nui-cef.yml'
 permissions:
   contents: read
@@ -13,11 +14,11 @@ concurrency:
   group: mac-nui-cef
   cancel-in-progress: true
 jobs:
-  compare:
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, frames]
+        part: [host, launcher]
     name: ${{ matrix.part }}
     runs-on: macos-26
     timeout-minutes: 35
@@ -25,83 +26,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@v4
-        id: cache
+      - uses: actions/cache@v4
+        if: matrix.part == 'host'
         with:
-          path: |
-            ${{ runner.temp }}/cef-sdk
-            ${{ runner.temp }}/chromium/obj/wrapper
-          key: mac-cef-${{ hashFiles('launcher/macos/nui/cef/cef-pinned.sh') }}
-      - name: Fetch the official CEF build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          . launcher/macos/nui/cef/cef-pinned.sh
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o cef.tar.bz2 "$cef_url"
-          curl -fsSL --retry 3 -o cef.sha1 "$cef_url.sha1"
-          echo "size: $(stat -f %z cef.tar.bz2)"
-          echo "sha1: $(shasum cef.tar.bz2) / published $(cat cef.sha1)"
-          echo "sha256: $(shasum -a 256 cef.tar.bz2)"
-          test "$(shasum cef.tar.bz2 | cut -d ' ' -f 1)" = "$(cut -c 1-40 cef.sha1)"
-          echo "$cef_sha256  cef.tar.bz2" | shasum -a 256 -c
-          mkdir cef-sdk && tar -xjf cef.tar.bz2 -C cef-sdk --strip-components 1
-      - name: Build the WebKit host
+          path: ${{ runner.temp }}/cef-sdk
+          key: mac-cef2-${{ hashFiles('launcher/macos/nui/fetch-cef.sh') }}
+      - name: The page host
+        if: matrix.part == 'host'
         run: |
           n=launcher/macos/nui
-          mkdir -p "$RUNNER_TEMP/webkit"
-          swiftc -target arm64-apple-macos13.0 -O -swift-version 5 -framework AppKit -framework WebKit $n/host/Host.swift -o "$RUNNER_TEMP/webkit/vimp-nui-host"
-          cp $n/host/page.js "$RUNNER_TEMP/webkit/"
-      - name: Build the Chromium host
-        id: chromium
-        run: sh launcher/macos/nui/cef/build.sh "$RUNNER_TEMP/cef-sdk" "$RUNNER_TEMP/chromium"
-      - uses: actions/cache/save@v4
-        if: always() && steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/cef-sdk
-            ${{ runner.temp }}/chromium/obj/wrapper
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Sizes
-        if: matrix.part == 'checks'
-        run: |
-          cd "$RUNNER_TEMP"
-          app=chromium/vimp-nui-host.app
-          sw_vers; sysctl -n machdep.cpu.brand_string hw.memsize
-          du -sk webkit $app
-          du -sk "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A"/*
-          du -sk "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries"/* "$app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Resources"/* | sort -rn | head -15
-          ditto -c -k --keepParent $app chromium.zip; ditto -c -k --keepParent webkit webkit.zip
-          ls -l chromium.zip webkit.zip
-      - name: The page host's own checks, WebKit
-        if: matrix.part == 'checks'
-        run: |
-          mkdir -p "$RUNNER_TEMP/p1"
-          python3 launcher/macos/nui/tests/host_protocol.py "$RUNNER_TEMP/webkit" "$RUNNER_TEMP/p1" || { tail -50 "$RUNNER_TEMP/p1/host.stderr"; exit 1; }
-      - name: The page host's own checks, Chromium
-        if: always() && steps.chromium.outcome == 'success' && matrix.part == 'checks'
-        run: |
-          mkdir -p "$RUNNER_TEMP/p2"
-          python3 launcher/macos/nui/tests/host_protocol.py "$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS" "$RUNNER_TEMP/p2" || { tail -80 "$RUNNER_TEMP/p2/host.stderr"; exit 1; }
-      - name: Compare
-        if: always() && steps.chromium.outcome == 'success' && matrix.part == 'checks'
-        run: python3 launcher/macos/nui/cef/compare/compare.py "$RUNNER_TEMP/compare" webkit="$RUNNER_TEMP/webkit/vimp-nui-host" chromium="$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS/vimp-nui-host"
-      - name: Frames
-        if: matrix.part == 'frames'
-        run: |
-          w="$RUNNER_TEMP/webkit/vimp-nui-host" c="$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS/vimp-nui-host"
-          COMPARE_QUICK=1 python3 launcher/macos/nui/cef/compare/compare.py "$RUNNER_TEMP/compare" chromium="$c" own-clock-60,VIMP_NUI_CEF_FPS=60="$c" \
-            pixels,VIMP_NUI_CEF_PIXELS=1="$c" webkit="$w" chromium-again="$c"
+          sh $n/fetch-cef.sh "$RUNNER_TEMP/cef-sdk"
+          time sh $n/build-host.sh "$RUNNER_TEMP/cef-sdk" "$RUNNER_TEMP/nui"
+          du -sk "$RUNNER_TEMP/nui"/*
+          sh $n/test.sh "$RUNNER_TEMP/nui"
+      - name: The page host on the screen
+        if: matrix.part == 'host'
+        run: python3 launcher/macos/nui/tests/host_page.py "$RUNNER_TEMP/page" "$RUNNER_TEMP/nui"
       - name: Pictures, small, for the log
-        if: always() && matrix.part == 'checks'
+        if: always() && matrix.part == 'host'
         run: |
-          cd "$RUNNER_TEMP/compare"
-          for f in */*.png; do
-            sips -s format jpeg -s formatOptions 80 "$f" --out small.jpg >/dev/null
+          cd "$RUNNER_TEMP/page"
+          for f in *.png; do
+            sips -s format jpeg -s formatOptions 70 "$f" --out small.jpg >/dev/null
             echo "PICTURE $f $(base64 -i small.jpg | tr -d '\n')"
           done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-nui-${{ matrix.part }}
-          path: ${{ runner.temp }}/compare
-          retention-days: 7
+      - name: The launcher's Chromium download
+        if: matrix.part == 'launcher'
+        run: |
+          s=launcher/macos
+          xcrun swiftc $s/ClientUpdater.swift $s/Chromium.swift $s/ChromiumTests.swift -lz -o "$RUNNER_TEMP/chromium-tests" && "$RUNNER_TEMP/chromium-tests"
+          xcrun swiftc $s/ClientUpdater.swift $s/ClientUpdaterTests.swift -lz -o "$RUNNER_TEMP/updater-tests" && "$RUNNER_TEMP/updater-tests"

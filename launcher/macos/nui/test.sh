@@ -1,21 +1,23 @@
 #!/bin/sh
-# Offline macOS helper checks. Requires the local WindowServer, not Wine, MinGW, or GTA.
+# Offline checks of a page host that build.sh made. They need the WindowServer and an Apple silicon Mac, not Wine,
+# MinGW or the game, and show nothing. tests/host_page.py is the one that shows a page and tries its input.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-if [ "$#" -gt 1 ]; then
-    printf 'Usage: %s [scratch-parent]\n' "$0" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    printf 'Usage: %s <output directory of build.sh> [scratch-parent]\n' "$0" >&2
     exit 2
 fi
-scratch=${1:-"${TMPDIR:-/tmp}"}
+built=$(cd "$1" && pwd)
+scratch=${2:-"${TMPDIR:-/tmp}"}
 mkdir -p "$scratch"
 work=$(mktemp -d "$scratch/vimp-nui-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/nui" "$work/probe"
-swiftc -O -swift-version 5 -framework AppKit -framework WebKit "$here/host/Host.swift" -o "$work/nui/vimp-nui-host"
-cp "$here/host/page.js" "$work/nui/page.js"
+ditto "$built/vimp-nui-host.app" "$work/nui/vimp-nui-host.app"
+ditto "$built/Chromium Embedded Framework.framework" "$work/nui/Chromium Embedded Framework.framework"
 # The launch configuration test validates the shim path but never starts the Windows executable.
 : > "$work/nui/vimp-nui-mac.exe"
-swiftc -O -swift-version 5 "$here/../NUIConfig.swift" "$here/tests/LauncherHostTests.swift" -o "$work/launcher-host-tests"
+xcrun swiftc -O -swift-version 5 "$here/../NUIConfig.swift" "$here/tests/LauncherHostTests.swift" -o "$work/launcher-host-tests"
 "$work/launcher-host-tests" "$work"
 if ! python3 "$here/tests/host_protocol.py" "$work/nui" "$work/probe"; then
     tail -50 "$work/probe/host.stderr" >&2

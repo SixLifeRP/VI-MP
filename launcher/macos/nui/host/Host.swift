@@ -1,8 +1,8 @@
 // vimp-nui-host: draws VI:MP's resource pages (NUI) on a Mac.
 //
-// On Windows vimp.asi starts "the page window", vimp.exe with WebView2. That does not run under Wine, so on
-// a Mac the game shows no page at all. This program is the page window for a Mac: one WKWebView per
-// resource, in a transparent window that lies over the game and lets the mouse through.
+// On Windows the game starts a page window of its own, which does not run under Wine. This program is the page
+// window for a Mac: one Chromium (CEF) page per resource, in a transparent window that lies over the game and lets
+// the mouse through. Chromium itself is not part of the app: the launcher downloads it (../../Chromium.swift).
 //
 //   game (Wine)  --starts-->  vimp-nui-mac.exe (Wine)  --local socket-->  this program
 //   game (Wine)  <------------- the page protocol, local socket ------------------+
@@ -18,9 +18,6 @@
 // Build: launcher/macos/nui/build.sh
 import AppKit
 import Darwin
-#if !VIMP_NUI_CEF
-import WebKit
-#endif
 
 // MARK: - log
 
@@ -248,17 +245,9 @@ func keyCode(scan: Int, extended: Bool) -> String {
 
 // MARK: - the window
 
-/// Over the game, see-through, the mouse goes through it. In the in-game mode it says it is the key window
-/// while a page holds the focus, so WebKit draws the page as an active one (caret, :hover); the real keys
-/// stay with the game, which hands them to us.
+/// Over the game, see-through, the mouse goes through it. In the in-game mode it is never the key window: the real
+/// keys stay with the game, which hands them to us.
 final class PagePanel: NSPanel {
-    var pretendKey = false {
-        didSet {
-            if pretendKey == oldValue { return }
-            NotificationCenter.default.post(name: pretendKey ? NSWindow.didBecomeKeyNotification : NSWindow.didResignKeyNotification, object: self)
-        }
-    }
-    override var isKeyWindow: Bool { pretendKey || super.isKeyWindow }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
@@ -270,129 +259,7 @@ final class Layer: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { isHidden ? nil : super.hitTest(point) }
 }
 
-// What follows, up to the shared part of Page, is WebKit's. The Chromium build has its own Page (cef/Page.swift).
-#if !VIMP_NUI_CEF
-final class Relay: NSObject, WKScriptMessageHandler {
-    weak var page: Page?
-    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
-        // Only the resource's own documents: a frame from elsewhere (an embedded video) has no say.
-        guard message.frameInfo.securityOrigin.protocol == "nui", let body = message.body as? [String: Any] else { return }
-        page?.told(body, mainFrame: message.frameInfo.isMainFrame)
-    }
-}
-
-/// One resource's page (or one of the player's own pages, `personal`).
-final class Page: NSObject, WKNavigationDelegate, WKUIDelegate {
-    let name: String
-    let personal: Bool
-    let layer = Layer()
-    let web: WKWebView
-    unowned let host: Host
-    var ready = false
-    var waiting: [String] = []  // messages (JSON) for a page that is still loading
-
-    init(host: Host, name: String, personal: Bool, order: Int) {
-        self.host = host
-        self.name = name
-        self.personal = personal
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = host.store
-        cfg.setURLSchemeHandler(host.scheme, forURLScheme: personal ? "nuip" : "nui")
-        cfg.mediaTypesRequiringUserActionForPlayback = []
-        let relay = Relay()
-        if !personal {
-            cfg.userContentController.add(relay, name: "vimp")
-            let source = host.pageScript.replacingOccurrences(of: "__RES__", with: js(name))
-            cfg.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        }
-        web = WKWebView(frame: .zero, configuration: cfg)
-        super.init()
-        relay.page = self
-        web.setValue(false, forKey: "drawsBackground")
-        web.underPageBackgroundColor = .clear
-        web.navigationDelegate = self
-        web.uiDelegate = self
-        web.allowsMagnification = false
-        web.autoresizingMask = [.width, .height]
-        layer.z = personal ? order - 1_000_000 : order
-        layer.autoresizingMask = [.width, .height]
-        layer.addSubview(web)
-    }
-
-    func load(_ path: String) {
-        var parts = URLComponents()
-        parts.scheme = personal ? "nuip" : "nui"
-        parts.host = name.lowercased()
-        parts.path = "/" + path
-        if let url = parts.url { web.load(URLRequest(url: url)) }
-    }
-
-    func run(_ script: String) {
-        web.evaluateJavaScript(script) { [name] _, error in
-            if let error = error as NSError?, error.code != 4 /* page gone */ { say("page \(name): script: \(error.localizedDescription)") }
-        }
-    }
-
-    var view: NSView? { web }
-    func close() { web.configuration.userContentController.removeAllScriptMessageHandlers() }
-    // WebKit follows the window by itself.
-    func shown(_ on: Bool) {}
-    func focus(_ on: Bool) {}
-    func inspect() {
-        if #available(macOS 13.3, *) { web.isInspectable = true }
-    }
-    func picture(_ done: @escaping (NSBitmapImageRep?) -> Void) {
-        web.takeSnapshot(with: nil) { image, _ in done(image?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }) }
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { nowReady() }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { say("page \(name): \(error.localizedDescription)") }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        say("page \(name): cannot load: \(error.localizedDescription)")
-    }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        say("page \(name): its WebKit process ended; loading it again")
-        ready = false
-        webView.reload()
-    }
-
-    // The page itself stays a file of a resource. A link elsewhere opens in the browser.
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url else { return decisionHandler(.cancel) }
-        let scheme = (url.scheme ?? "").lowercased()
-        if action.targetFrame?.isMainFrame ?? true {
-            if scheme == (personal ? "nuip" : "nui") || scheme == "about" { return decisionHandler(.allow) }
-            if !personal && action.navigationType == .linkActivated { host.openOutside(url.absoluteString) }
-            return decisionHandler(.cancel)
-        }
-        decisionHandler(["nui", "nuip", "https", "http", "about", "data", "blob"].contains(scheme) && !(personal && scheme == "nui") ? .allow : .cancel)
-    }
-
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
-                 windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if !personal, let url = action.request.url { host.openOutside(url.absoluteString) }
-        return nil
-    }
-}
-
-/// Serves nui://<resource>/<file> (and nuip://<name>/<file>, the player's own pages) from what the game sent.
-final class Scheme: NSObject, WKURLSchemeHandler {
-    unowned let host: Host
-    init(host: Host) { self.host = host }
-
-    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        guard let url = task.request.url, url.host != nil else { return task.didFailWithError(URLError(.badURL)) }
-        let answer = host.answer(url, range: task.request.value(forHTTPHeaderField: "Range"))
-        task.didReceive(HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!)
-        task.didReceive(answer.data)
-        task.didFinish()
-    }
-
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
-}
-#endif
-
-/// The part of a page that is the same with both engines.
+/// What a page (Page.swift) hears from the game and says to it.
 extension Page {
     func message(_ json: String) {
         if personal {
@@ -452,10 +319,6 @@ struct InputEvent {
 final class Host: NSObject {
     let token: String
     let pageScript: String
-    #if !VIMP_NUI_CEF
-    let store = WKWebsiteDataStore.nonPersistent()
-    lazy var scheme = Scheme(host: self)
-    #endif
     let testing = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_TEST"] == "1"
     let debugDir = ProcessInfo.processInfo.environment["VIMP_NUI_MAC_DEBUG_DIR"]
     /// Not tried in the game yet, so off unless asked for: see `refresh`.
@@ -477,9 +340,7 @@ final class Host: NSObject {
     var shownWhy = ""
     var tookFront: NSRunningApplication?  // window mode: who to give the front back to
     // mouse
-    var leftDown = false
     var clicks = (button: -1, x: 0, y: 0, at: 0.0, count: 0)
-    var eventNumber = 0
     var highSurrogate: UInt16?
 
     let panel: PagePanel
@@ -597,7 +458,6 @@ final class Host: NSObject {
         focus = ("", false, false, false)
         place = Place()
         ingame = false
-        leftDown = false
         refresh()
     }
 
@@ -623,7 +483,6 @@ final class Host: NSObject {
             let page = Page(host: self, name: name, personal: own, order: order)
             if own { personal[name] = page } else { pages[name] = page }
             page.layer.frame = stack.bounds
-            page.view?.frame = page.layer.bounds
             stack.addSubview(page.layer)
             restack()
             page.load(path)
@@ -645,16 +504,7 @@ final class Host: NSObject {
             let answer = text(1)
             waiting.page.run("__vimpNui.reply(\(waiting.localId),\(js(answer.isEmpty ? "{}" : answer)))")
         case Kind.devtools:
-            #if VIMP_NUI_CEF
             focused?.inspect()
-            #else
-            if #available(macOS 13.3, *) {
-                for page in pages.values { page.inspect() }
-                say("the pages can now be inspected from Safari's Develop menu")
-            } else {
-                say("the WebKit inspector requires macOS 13.3 or later")
-            }
-            #endif
         case Kind.surfaceOff:
             if ingame {
                 ingame = false
@@ -717,7 +567,6 @@ final class Host: NSObject {
 
     func setFocus(res: String, kb: Bool, cursor: Bool, keep: Bool) {
         focus = (res, kb, cursor, keep)
-        leftDown = false
         restack()
         applyFocus()
         writeStatus()
@@ -732,12 +581,10 @@ final class Host: NSObject {
         if let page = page, focus.kb { panel.makeFirstResponder(page.view) } else if !focus.kb { panel.makeFirstResponder(nil) }
         if ingame {
             releaseFront()
-            panel.pretendKey = page != nil
             return
         }
         // Window mode (no in-game sections, or the game gave them up): as vimp.exe does on Windows, the page's
         // window takes the front while a page wants the keyboard, or the mouse without keeping the game's input.
-        panel.pretendKey = false
         if page != nil && (focus.kb || (focus.cursor && !focus.keep)) {
             if tookFront == nil {
                 tookFront = NSWorkspace.shared.frontmostApplication
@@ -905,30 +752,6 @@ final class Host: NSObject {
 
     // MARK: keys and mouse the game hands over
 
-    func modifiers(_ mods: Int) -> NSEvent.ModifierFlags {
-        var f: NSEvent.ModifierFlags = []
-        if mods & 1 != 0 { f.insert(.option) }
-        if mods & 2 != 0 { f.insert(.control) }
-        if mods & 4 != 0 { f.insert(.command) }
-        if mods & 8 != 0 { f.insert(.shift) }
-        return f
-    }
-
-    #if !VIMP_NUI_CEF
-    func mouse(_ page: Page, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, _ mods: Int, clicks: Int) {
-        eventNumber += 1
-        guard let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: panel.frame.height - y), modifierFlags: modifiers(mods),
-                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
-                                         eventNumber: eventNumber, clickCount: clicks, pressure: type == .mouseMoved || type == .leftMouseUp ? 0 : 1) else { return }
-        switch type {
-        case .leftMouseDown: page.web.mouseDown(with: e)
-        case .leftMouseUp: page.web.mouseUp(with: e)
-        case .leftMouseDragged: page.web.mouseDragged(with: e)
-        default: page.web.mouseMoved(with: e)
-        }
-    }
-    #endif
-
     func input(_ events: [InputEvent]) {
         guard ingame, let page = focused, page.ready, place.w > 0 else { return }
         let k = panel.frame.width / CGFloat(place.w)  // the game's pixels to the page's
@@ -939,11 +762,7 @@ final class Host: NSObject {
             case 1, 2:
                 let vk = Int(e.a & 0xFF), scan = Int((e.a >> 8) & 0xFF)
                 let code = keyCode(scan: scan, extended: (e.a >> 16) & 1 != 0)
-                #if VIMP_NUI_CEF
                 page.key(down: e.kind == 1, vk: vk, char: e.x, mods: mods, again: (e.a >> 17) & 1 != 0, code: code)
-                #else
-                page.run("__vimpNui.key(\(e.kind == 1),\(vk),\(e.x),\(mods),\((e.a >> 17) & 1 != 0),\(js(code)))")
-                #endif
             case 3:
                 let unit = UInt16(e.a & 0xFFFF)
                 var text: String
@@ -960,18 +779,10 @@ final class Host: NSObject {
                     if (unit < 0x20 && unit != 0x0D) || unit == 0x7F { continue }
                     text = String(decoding: [unit], as: UTF16.self)
                 }
-                #if VIMP_NUI_CEF
                 page.text(text, mods: mods)
-                #else
-                page.run("__vimpNui.text(\(js(text)),\(mods))")
-                #endif
             case 4:
                 if i + 1 < events.count && events[i + 1].kind == 4 { continue }  // only the last of a run of moves
-                #if VIMP_NUI_CEF
                 page.moved(Int32(x), Int32(y), mods: mods, buttons: buttons)
-                #else
-                mouse(page, leftDown ? .leftMouseDragged : .mouseMoved, x, y, mods, clicks: leftDown ? clicks.count : 0)
-                #endif
             case 5, 6:
                 let down = e.kind == 5, button = Int(e.a)
                 guard button >= 0 && button <= 4 else { continue }
@@ -980,26 +791,12 @@ final class Host: NSObject {
                     let again = clicks.button == button && now - clicks.at <= NSEvent.doubleClickInterval && abs(e.x - clicks.x) <= 4 && abs(e.y - clicks.y) <= 4
                     clicks = (button, e.x, e.y, now, again ? clicks.count + 1 : 1)
                 }
-                #if VIMP_NUI_CEF
                 page.pressed(button, down: down, clicks: clicks.count, Int32(x), Int32(y), mods: mods, buttons: buttons)
-                #else
-                if button == 0 {
-                    leftDown = down
-                    mouse(page, down ? .leftMouseDown : .leftMouseUp, x, y, mods, clicks: clicks.count)
-                } else {
-                    let dom = [0, 2, 1, 3, 4][button]
-                    page.run("__vimpNui.button(\(down),\(x),\(y),\(dom),\(buttons),\(mods))")
-                }
-                #endif
             case 7:
                 // 120 a notch; a browser scrolls 100 page pixels a notch. Away from the player scrolls up.
                 let notches = Double(Int32(bitPattern: e.a)) / 120
                 let dx = e.flags & 1 != 0 ? notches * 100 : 0, dy = e.flags & 1 != 0 ? 0 : -notches * 100
-                #if VIMP_NUI_CEF
                 page.wheeled(Int32(x), Int32(y), dx: dx, dy: dy, mods: mods)
-                #else
-                page.run("__vimpNui.wheel(\(x),\(y),\(dx),\(dy),\(mods))")
-                #endif
             default: break
             }
         }
@@ -1027,18 +824,14 @@ final class Host: NSObject {
         try? data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("status.json"), options: .atomic)
     }
 
-    /// SIGUSR1: a picture of every page, as WebKit draws it, into the debug folder.
+    /// SIGUSR1: a picture of every page, as Chromium drew it, into the debug folder.
     func snapshot() {
         guard let dir = debugDir else { return }
         for page in Array(pages.values) + Array(personal.values) {
             page.picture { rep in
                 guard let rep = rep, let png = rep.representation(using: .png, properties: [:]) else { return }
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("page-\(page.name).png"))
-                #if VIMP_NUI_CEF
-                say("picture of page \(page.name) written; \(page.pictures) shown so far, \(Int(page.copying * 1000)) ms copying them, the screen has \(NSScreen.screens.first?.maximumFramesPerSecond ?? 0) a second")
-                #else
-                say("picture of page \(page.name) written")
-                #endif
+                say("picture of page \(page.name) written; \(page.pictures) shown so far")
             }
         }
     }
@@ -1147,10 +940,8 @@ guard let token = environment["VIMP_NUI_MAC_TOKEN"], token.utf8.count == 64, tok
     FileHandle.standardError.write(Data("vimp-nui-host: VIMP_NUI_MAC_TOKEN must be 64 hex characters. The VI:MP launcher starts this program.\n".utf8))
     exit(2)
 }
-// page.js lies beside the program.
-let beside = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
-guard let script = [beside.appendingPathComponent("page.js"), beside.appendingPathComponent("../host/page.js"), beside.appendingPathComponent("../Resources/page.js")].compactMap({ try? String(contentsOf: $0, encoding: .utf8) }).first else {
-    FileHandle.standardError.write(Data("vimp-nui-host: page.js is missing beside the program. Run launcher/macos/nui/build.sh.\n".utf8))
+guard let script = Bundle.main.url(forResource: "page", withExtension: "js").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }) else {
+    FileHandle.standardError.write(Data("vimp-nui-host: page.js is missing in the bundle. Run launcher/macos/nui/build.sh.\n".utf8))
     exit(2)
 }
 
@@ -1163,12 +954,10 @@ guard listener >= 0, withSockaddr(&bound, { bind(listener, $0, $1) }) == 0, list
     exit(3)
 }
 
-#if VIMP_NUI_CEF
-guard VimpCefStart() else {
-    FileHandle.standardError.write(Data("vimp-nui-host: Chromium did not start.\n".utf8))
+guard let chromium = environment["VIMP_NUI_CHROMIUM"], chromium.hasPrefix("/"), VimpCefStart(chromium) else {
+    FileHandle.standardError.write(Data("vimp-nui-host: Chromium did not start. VIMP_NUI_CHROMIUM names its framework, which the launcher downloads.\n".utf8))
     exit(4)
 }
-#endif
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar
 let host = Host(token: token, pageScript: script)
@@ -1176,14 +965,10 @@ let host = Host(token: token, pageScript: script)
 let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "VI:MP resource pages")
 
 func leave() {
-    #if VIMP_NUI_CEF
     DispatchQueue.main.async {
         if let session = host.session { host.end(session, "the launcher is done") }
         VimpCefStop()
     }
-    #else
-    exit(0)
-    #endif
 }
 
 Thread.detachNewThread {
@@ -1221,8 +1006,4 @@ if let main = NSScreen.screens.first {
     say(String(format: "main screen: %.0fx%.0f points, %.0fx pixels a point", main.frame.width, main.frame.height, main.backingScaleFactor))
 }
 say("listening on local port \(UInt16(bigEndian: bound.sin_port))")
-#if VIMP_NUI_CEF
 VimpCefRun()
-#else
-app.run()
-#endif

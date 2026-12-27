@@ -17,8 +17,9 @@ test = pathlib.Path(sys.argv[2])
 token = 'ab' * 32
 log = (test/'host.stderr').open('wb')
 env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
+env['VIMP_NUI_CHROMIUM'] = str((build/'Chromium Embedded Framework.framework').resolve())
 env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(test))
-proc = subprocess.Popen([str(build/'vimp-nui-host')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
+proc = subprocess.Popen([str(build/'vimp-nui-host.app/Contents/MacOS/vimp-nui-host')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
 count=0
 def check(label,value=True):
     global count
@@ -91,7 +92,7 @@ buffer=io.BytesIO()
 with wave.open(buffer,'wb') as tone:
     tone.setnchannels(1); tone.setsampwidth(2); tone.setframerate(8000); tone.writeframes(b'\0\0'*64)
 try:
-    assert select.select([proc.stdout],[],[],8)[0], 'native helper startup timed out'
+    assert select.select([proc.stdout],[],[],30)[0], 'native helper startup timed out'
     line=proc.stdout.readline().decode().strip()
     host_port=int(line.split()[1])
     check('native host loopback readiness',line.startswith('PORT ') and 0<host_port<65536)
@@ -106,7 +107,7 @@ try:
             shim.sendall(f'H {token} {port} 88 100 1\n'.encode())
             game,_=listener.accept()
             with closing(game):
-                game.settimeout(12)
+                game.settimeout(20)
                 check('correct token acknowledged',shim.recv(1)==b'K')
                 check('game protocol hello',frame(game)==(11,[]))
                 # Geometry is valid but invisible: never present an overlay over the user's desktop.
@@ -122,7 +123,7 @@ try:
                     check(name+' transparent page CSS',message['background']=='rgba(0, 0, 0, 0)')
                     expected='bcd' if name=='alpha' else 'vwx'
                     check(name+' byte range response',message['asset']=={'status':206,'body':expected,'range':'bytes 1-3/6'})
-                    check(name+' WebKit audio decoding',message['audio']=={'channels':1,'length':64})
+                    check(name+' audio decoding',message['audio']=={'channels':1,'length':64})
                     reply={'roundTrip':name}
                     game.sendall(enc(6,identifier,json.dumps(reply)))
                     message,_=call(game,'fixtureAck',name)

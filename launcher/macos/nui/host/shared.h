@@ -7,7 +7,7 @@ constexpr char kTold[] = "vimp.told";      // page.js to the host: one string, J
 constexpr char kScript[] = "script";       // extra_info: page.js with the resource's name in it
 
 inline void VimpCefSchemes(CefRawPtr<CefSchemeRegistrar> registrar) {
-    // As WebKit treats a custom scheme with a handler: an origin per resource, a secure context, fetch and CORS.
+    // An origin per resource, a secure context, fetch and CORS.
     for (const char* name : {"nui", "nuip"})
         registrar->AddCustomScheme(name, CEF_SCHEME_OPTION_STANDARD | CEF_SCHEME_OPTION_SECURE |
                                              CEF_SCHEME_OPTION_CORS_ENABLED | CEF_SCHEME_OPTION_FETCH_ENABLED);

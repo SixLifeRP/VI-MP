@@ -1,10 +1,7 @@
-"""One page, both engines: what each can do, how it feels and what it costs. No Wine and no game: this script plays
-both. It shows the page on the real screen for about a minute per engine, so run it on a Mac nobody is using.
+"""The page host on the real screen: input, both ways it arrives, frames and what they cost. No Wine and no game: this
+script plays both. It shows a page and moves the mouse for about two minutes, so run it on a Mac nobody is using.
 
-    compare.py <output folder> <name>=<path of a vimp-nui-host> [<name>=<path> ...]
-
-COMPARE_QUICK=1 only counts frames (some 20 seconds each). A name may set variables of the host for its run:
-chromium-pixels,VIMP_NUI_CEF_PIXELS=1=<path>.
+    host_page.py <output folder> <folder with vimp-nui-host.app and the Chromium framework>
 """
 import json, os, pathlib, re, select, signal, socket, struct, subprocess, sys, time
 
@@ -13,7 +10,7 @@ out = pathlib.Path(sys.argv[1]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 token = 'cd' * 32
 W, H = 1200, 675
-quick = os.environ.get('COMPARE_QUICK') == '1'
+build = pathlib.Path(sys.argv[2]).resolve()
 
 
 def enc(kind, *fields):
@@ -50,16 +47,16 @@ def megabytes(pids):
 
 
 class Run:
-    def __init__(self, name, program, more):
-        self.name, self.dir = name, out / name
-        self.dir.mkdir(exist_ok=True)
+    def __init__(self):
+        self.dir = out
         self.before = set(ps())
         self.log = (self.dir / 'host.log').open('wb')
         env = {k: v for k, v in os.environ.items() if k in ('HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'LC_ALL')}
-        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir), **more)
+        env.update(VIMP_NUI_MAC_TOKEN=token, VIMP_NUI_MAC_TEST='1', VIMP_NUI_MAC_DEBUG_DIR=str(self.dir),
+                   VIMP_NUI_CHROMIUM=str(build / 'Chromium Embedded Framework.framework'))
         t = time.time()
-        self.proc = subprocess.Popen([program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
-        assert select.select([self.proc.stdout], [], [], 20)[0], 'the host did not start'
+        self.proc = subprocess.Popen([build / 'vimp-nui-host.app/Contents/MacOS/vimp-nui-host'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
+        assert select.select([self.proc.stdout], [], [], 40)[0], 'the host did not start'
         port = int(self.proc.stdout.readline().split()[1])
         self.start = time.time() - t
         listener = socket.socket()
@@ -77,7 +74,7 @@ class Run:
         self.at = ((sw - W) // 2, (sh - H) // 2)
         self.shim.sendall(f'G 1 1 {self.at[0]} {self.at[1]} {W} {H} {sw} {sh}\nS F {W} {H} FE IN IE\n'.encode())
         t = time.time()
-        self.game.sendall(enc(1, 'garage', 'index.html', (here / 'index.html').read_bytes()) + enc(2, 'garage', 'index.html'))
+        self.game.sendall(enc(1, 'garage', 'index.html', (here / 'page.html').read_bytes()) + enc(2, 'garage', 'index.html'))
         answer = self.ask('abilities')
         self.ready = time.time() - t
         self.abilities, self.places = answer['abilities'], answer['places']
@@ -116,7 +113,7 @@ class Run:
         table = ps()
         mine = {self.proc.pid}
         for pid, (parent, _, command) in table.items():
-            if parent in mine or (pid not in self.before and ('com.apple.WebKit' in command or 'vimp-nui-host' in command)):
+            if parent in mine or (pid not in self.before and 'vimp-nui-host' in command):
                 mine.add(pid)
         return {p: table[p] for p in mine if p in table}
 
@@ -187,11 +184,44 @@ class Run:
             self.ring((6, 0, 0, 0, x + w * 8 // 10, y + h // 2))
         step('drag the slider', lambda n: 70 <= n <= 90, drag, lambda s: s['range'])
         step('checkbox', False, lambda: self.click(*self.middle('check')), lambda s: s['check'])
-        # Last: a list that opens a menu of the system's holds the whole host until somebody closes it.
         self.click(*self.middle('select'))
         self.capture('select-open')
         step('choose in a <select>', 'Teal', lambda: (self.key(40, 0x50, extended=1), self.key(13, 0x1C, 13)), lambda s: s['select'])
         return results
+
+    def window_mode(self):
+        """The game gave its in-game mode up (frame 16): the page's own window has the keyboard and the mouse. Events of
+        macOS itself, so whoever runs this needs the Accessibility permission."""
+        self.game.sendall(enc(16) + enc(5, 'garage', '0', '0', '0') + enc(5, 'garage', '1', '1', '0'))
+        time.sleep(1)
+        self.ask('state')
+        x, y = (a + b for a, b in zip(self.at, self.middle('notes')))
+        script = f"""
+            ObjC.import('CoreGraphics');
+            const at = {{ x: {x}, y: {y} }}, post = e => {{ $.CGEventPost($.kCGHIDEventTap, e); delay(.05); }};
+            const mouse = (type, button) => post($.CGEventCreateMouseEvent($(), type, at, button));
+            const key = (code, flags) => {{ for (const down of [true, false]) {{
+                const e = $.CGEventCreateKeyboardEvent($(), code, down); $.CGEventSetFlags(e, flags); post(e); }} }};
+            mouse($.kCGEventMouseMoved, 0); mouse($.kCGEventLeftMouseDown, 0); mouse($.kCGEventLeftMouseUp, 0); delay(.3);
+            key(0, 1 << 18); key(51, 0);          // Control+A, Backspace
+            key(0, 0); key(11, 1 << 17); key(8, 0);  // a B c
+            key(123, 1 << 21); key(51, 0);        // left, Backspace
+            key(14, 1 << 19); key(14, 0);         // Option+e, a dead accent on the US layout, then e
+            mouse($.kCGEventRightMouseDown, 1); mouse($.kCGEventRightMouseUp, 1);
+        """
+        done = subprocess.run(['osascript', '-l', 'JavaScript', '-e', script], capture_output=True, text=True, timeout=30)
+        if done.returncode:
+            print(done.stderr)
+        time.sleep(.5)
+        state = self.ask('state')
+        self.capture('window-mode')
+        kinds = [e[0] for e in state['seen']]
+        return {
+            'keys, a command and a dead key': {'ok': state['notes'] == 'aéc', 'got': state['notes']},
+            'click': {'ok': state['focus'] == 'notes' and 'click' in kinds, 'got': state['focus']},
+            'right click': {'ok': 'contextmenu' in kinds, 'got': kinds[-4:]},
+            'one press, one event': {'ok': kinds.count('mousedown') == 2, 'got': kinds.count('mousedown')},
+        }
 
     def capture(self, label):
         time.sleep(.4)
@@ -212,15 +242,7 @@ class Run:
         self.capture('page')
         self.proc.send_signal(signal.SIGUSR1)
         time.sleep(3)
-        result['hud'] = self.load(6000 if quick else 10000)
-        if quick:
-            self.ask('busy')
-            time.sleep(1)
-            result['busy'] = self.load(6000)
-            self.ask('calm')
-            self.proc.send_signal(signal.SIGUSR1)
-            time.sleep(1)
-            return self.end(result)
+        result['hud'] = self.load(10000)
         total, each = megabytes(set(self.pids()))
         result['memory_mb'], result['processes'] = total, {f'{p} {os.path.basename(c[2].split(" --")[0])}': each.get(p) for p, c in self.pids().items()}
         self.ask('busy')
@@ -236,6 +258,7 @@ class Run:
         self.game.sendall(enc(3, 'extra2') + enc(3, 'extra3'))
         time.sleep(1)
         result['input'] = self.input()
+        result['window_mode'] = self.window_mode()
         return self.end(result)
 
     def end(self, result):
@@ -252,18 +275,18 @@ class Run:
         return result
 
 
-results = {}
-for pair in sys.argv[2:]:
-    name, program = pair.rsplit('=', 1)
-    name, *more = name.split(',')
-    print('==', name, flush=True)
-    try:
-        results[name] = Run(name, program, dict(m.split('=', 1) for m in more)).run()
-    except Exception as e:  # one engine failing must not hide the other's numbers
-        results[name] = {'failed': f'{type(e).__name__}: {e}'}
-        subprocess.run(['pkill', '-f', 'vimp-nui-host'], check=False)
-    print(json.dumps(results[name], indent=1, ensure_ascii=False), flush=True)
-    log = out / name / 'host.log'
-    print(log.read_text(errors='replace')[-6000:], flush=True)
-(out / 'results.json').write_text(json.dumps(results, indent=1, ensure_ascii=False))
-sys.exit(any('failed' in r for r in results.values()))
+run = None
+try:
+    run = Run()
+    result = run.run()
+finally:
+    if run and run.proc.poll() is None:
+        run.proc.kill()
+    print((out / 'host.log').read_text(errors='replace')[-6000:], flush=True)
+(out / 'results.json').write_text(json.dumps(result, indent=1, ensure_ascii=False))
+print(json.dumps(result, indent=1, ensure_ascii=False))
+failed = [name for part in ('input', 'window_mode') for name, step in result[part].items() if not step['ok']]
+if result['left_behind'] or result['seconds_to_end'] is None:
+    failed.append('it ends with everything it started')
+print('FAILED: ' + ', '.join(failed) if failed else 'All input arrives.')
+sys.exit(bool(failed))

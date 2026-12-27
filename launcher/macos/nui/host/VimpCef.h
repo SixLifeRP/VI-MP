@@ -27,7 +27,6 @@ NS_ASSUME_NONNULL_BEGIN
 /// One browser drawn off-screen into this view, see-through where the page is.
 @interface VimpCefView : NSView
 @property(nonatomic, readonly) NSUInteger pictures;  // how many pictures of the page were shown
-@property(nonatomic, readonly) double copying;       // seconds spent copying them, of the main thread
 - (instancetype)initWithOwner:(id<VimpCefOwner>)owner
                        scheme:(NSString*)scheme
                        script:(nullable NSString*)script
@@ -51,8 +50,9 @@ NS_ASSUME_NONNULL_BEGIN
 #ifdef __cplusplus
 extern "C" {
 #endif
-/// Loads Chromium and makes the application object. Call before anything touches NSApplication.
-BOOL VimpCefStart(void);
+/// Loads Chromium from its framework's folder and makes the application object. Call before anything touches
+/// NSApplication.
+BOOL VimpCefStart(NSString* framework);
 /// The application's loop, until VimpCefStop. Ends the process.
 void VimpCefRun(void) __attribute__((noreturn));
 void VimpCefStop(void);

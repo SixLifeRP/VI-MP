@@ -7,6 +7,9 @@
 #include "include/cef_v8.h"
 #include "include/wrapper/cef_library_loader.h"
 
+#include <dlfcn.h>
+
+#include <cstring>
 #include <map>
 #include <string>
 
@@ -57,12 +60,23 @@ private:
     IMPLEMENT_REFCOUNTING(App);
 };
 
+/// Chromium is not in the app but where the launcher put it. The host's Chromium hands its framework's path on.
+std::string framework(int argc, char* argv[]) {
+    constexpr char name[] = "--framework-dir-path=";
+    for (int i = 1; i < argc; i++)
+        if (!std::strncmp(argv[i], name, sizeof name - 1)) return argv[i] + sizeof name - 1;
+    return "";
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    CefScopedSandboxContext sandbox;
-    if (!sandbox.Initialize(argc, argv)) return 1;
-    CefScopedLibraryLoader loader;
-    if (!loader.LoadInHelper()) return 1;
+    const std::string path = framework(argc, argv);
+    if (path.empty() || path[0] != '/') return 1;
+    // The sandbox goes up before anything of Chromium's runs. CEF's own class for it only looks inside the app.
+    void* library = dlopen((path + "/Libraries/libcef_sandbox.dylib").c_str(), RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
+    auto* raise = library ? reinterpret_cast<void* (*)(int, char**)>(dlsym(library, "cef_sandbox_initialize")) : nullptr;
+    if (!raise || !raise(argc, argv)) return 1;
+    if (!cef_load_library((path + "/Chromium Embedded Framework").c_str())) return 1;
     return CefExecuteProcess(CefMainArgs(argc, argv), new App, nullptr);
 }
