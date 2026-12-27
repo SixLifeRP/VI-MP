@@ -770,8 +770,37 @@ static void climbTests() {
     // climb: a spot of long ago does not count
     CHECK(way == 0.5f && out[2] == 1.4f);
 }
+// A climb that takes the copy `copyMs`, begun `lateMs` after its player's of `playerMs`, who then goes on at `mps`.
+static void climbEndTests() {
+    using anim::ClimbEnd;
+    struct Out { ClimbEnd::Do how = ClimbEnd::GO_ON; uint64_t at = 0; float off = 0; };
+    auto run = [](uint64_t playerMs, uint64_t copyMs, float mps) {
+        for (uint64_t t = 0;; t += 16) {
+            const bool there = t < playerMs;
+            const float off = there ? 0.3f : 0.3f + mps * (t - playerMs) * 0.001f;
+            const auto d = ClimbEnd::step(there, t < copyMs, off, there ? 1.0f : mps, t);
+            if (d != ClimbEnd::GO_ON) return Out{d, t, off};
+        }
+    };
+    Out o = run(900, 1900, 5.0f);
+    // climb end: its player runs on: cut 1.5 m behind, not 5.3 m on
+    CHECK(o.how == ClimbEnd::CUT && o.off < 1.7f && o.at < 1200);
+    o = run(900, 1900, 0.2f);
+    // climb end: its player stands beyond the wall: the climb plays to its end
+    CHECK(o.how == ClimbEnd::OVER && o.at >= 1900 && o.at < 1920);
+    o = run(1900, 1000, 5.0f);
+    // climb end: not before its player's is over
+    CHECK(o.how == ClimbEnd::OVER && o.at >= 1900);
+    o = run(200, 2000, 7.0f);
+    // climb end: a climb told too short: 0.6 s at least
+    CHECK(o.how == ClimbEnd::CUT && o.at >= 600 && o.at < 620);
+    o = run(9000, 9000, 1.0f);
+    // climb end: 3 s at most
+    CHECK(o.how == ClimbEnd::OVER && o.at >= 3000 && o.at < 3020);
+}
 int main() {
     climbTests();
+    climbEndTests();
     meleeLeashTests();
     parkedCarTests();
     downTests();

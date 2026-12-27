@@ -377,6 +377,23 @@ struct ClimbTry {
         return AGAIN;
     }
 };
+// When a climbing copy is done. It climbs from a stand, its player often out of a run: its climb goes on after its player's is
+// over, and until it ended the copy stayed at the wall. Then it was put at its player, up to 5.6 m on, and set off from
+// there from a stand (0.3.8 to 0.4.0-beta.3: 33 of 92 climbs of real players ended so, 13 of them over 3 m off).
+// So once its player is over and moves on, the copy's climb is cut as soon as it is kCutM behind, and it runs on from there.
+struct ClimbEnd {
+    enum Do : uint8_t { GO_ON, OVER, CUT };
+    static constexpr uint64_t kSeenMs = 600;    // its player climbs at least this long, whatever the poses say
+    static constexpr uint64_t kMostMs = 3000;
+    static constexpr float kCutM = 1.5f, kGoesMps = 1.5f;
+    // Once a frame, `heldMs` into it. offM: over the ground from the copy to its player's drawn place.
+    static Do step(bool playerClimbs, bool climbs, float offM, float playerMps, uint64_t heldMs) {
+        if (heldMs >= kMostMs) return OVER;
+        if (playerClimbs || heldMs < kSeenMs) return GO_ON;
+        if (!climbs) return OVER;
+        return offM > kCutM && playerMps > kGoesMps ? CUT : GO_ON;
+    }
+};
 // Where its player was a moment (0.15 to 0.3 s) before it climbs.
 struct TakeOff {
     static constexpr uint64_t kStepMs = 150, kOldMs = 1000;

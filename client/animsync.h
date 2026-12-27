@@ -682,6 +682,10 @@ void glideUp(Remote& rm, const Pose& p, uint64_t now) {
     if (go > 0) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(c.x + dx * go / d, c.y + dy * go / d, c.z), TRUE, TRUE, FALSE, -1.0f);
 }
 
+namespace {
+void startRunning(uint16_t id, Remote& rm, const Pose& p, float own, float behindM, bool placed, uint64_t now);  // vimp.cpp
+}
+
 bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (!rm.haveMotionShown || id == kMirrorId) return false;
     if (rm.arms.on || rm.stance == 11) emotesync::arms(rm.ped, rm.arms, rm.stance == 11, now);
@@ -1277,15 +1281,26 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             return true;
         }
         if (rm.climbTook != 0) {
-            // Its own animation: until its player is over and the copy no longer climbs (3 s at most).
-            bool still = pedread::read(rm.ped, pedread::State::climbing) || pedread::read(rm.ped, pedread::State::vaulting);
-            if ((climbing || still) && held < 3000) return true;
+            // Its own animation: until its player is over and the copy no longer climbs, or is left behind (anim.h, ClimbEnd).
+            const bool still = pedread::read(rm.ped, pedread::State::climbing) || pedread::read(rm.ped, pedread::State::vaulting);
             Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
-            float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
-            if (off > 1.0f) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-            char why[80];
-            std::snprintf(why, sizeof why, "climb done, %.1f m off its pose%s", off, off > 1.0f ? ": placed" : "");
+            const float across = std::hypot(c.x - p.pos[0], c.y - p.pos[1]), off = std::hypot(across, c.z - p.pos[2]);
+            const anim::ClimbEnd::Do end = anim::ClimbEnd::step(m == anim::M_CLIMB, still, across, speed, held);
+            if (end == anim::ClimbEnd::GO_ON) return true;
+            const bool cut = end == anim::ClimbEnd::CUT && pedOrdersOk(rm.ped);
+            if (end == anim::ClimbEnd::CUT && !cut) return true;
+            if (cut) TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+            const bool put = off > 1.0f;
+            if (put) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            char why[96];
+            std::snprintf(why, sizeof why, "climb %s, %.1f m off its pose%s", cut ? "cut, its player goes on" : "done", off, put ? ": placed" : "");
             clearTo(0, why);
+            // Its player runs on: so does it, at once, and not from a stand.
+            const float newest = rm.samples.empty() ? 0.0f : std::hypot(rm.samples.back().second.vel[0], rm.samples.back().second.vel[1]);
+            if ((m == anim::M_RUN || m == anim::M_SPRINT) && gait::RunKick::runs(speed, newest) && pedOrdersOk(rm.ped)) {
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+                startRunning(id, rm, p, entity_view::speed(rm.ped), across, put, now);
+            }
             return false;
         }
         clearTo(0, "climb done");
@@ -1300,6 +1315,8 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0, 0, 0));
         ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         rm.climbTry.begin(now);
+        rm.follow.orderLost();  // the order it walked by is gone: a new one goes as soon as it is over the wall
+        rm.psAt = 0;
         rm.takeOff.backTo(p.pos, p.heading, now, rm.climbBack, rm.climbWay);
         TASK::TASK_STAND_STILL(rm.ped, 100);
         rm.climbTook = -1;
