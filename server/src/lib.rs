@@ -2047,12 +2047,25 @@ impl Core {
         true
     }
 
+    /// Moves player `id` to `bucket`, and with them the vehicle they drive. Left behind, it was gone for everyone in the
+    /// player's new bucket, and a driver whose vehicle a game does not have is not shown there at all: on a public server
+    /// one stayed unseen for 78 and 93 s, at the end of a race a script held in a bucket of its own (2026-12-27).
     pub fn set_player_routing_bucket(&mut self, id: u16, bucket: i32) -> bool {
         let Some(p) = self.players.get_mut(&id) else { return false };
         if p.bucket == bucket {
             return true;
         }
-        p.bucket = bucket;
+        let from = std::mem::replace(&mut p.bucket, bucket);
+        let drives = |e: &Entity| {
+            e.kind == ENTITY_VEHICLE && e.owner == id && e.bucket == from && e.seats.get(&-1).is_some_and(|s| s.0 == id)
+        };
+        let driven: Vec<u16> = self.entities.iter().filter(|(_, e)| drives(e)).map(|(&net, _)| net).collect();
+        for net in driven {
+            self.set_entity_routing_bucket(net, bucket);
+            let who = self.who(id);
+            self.log.push(format!("vehicle {net}: goes to routing bucket {bucket} with {who}, who drives it"));
+        }
+        let Some(p) = self.players.get_mut(&id) else { return false };
         if let Some(e) = self.entities.get_mut(&id) {
             e.bucket = bucket;
         }
@@ -5170,8 +5183,12 @@ impl Core {
             return;
         }
         let Some((_, vp)) = e.pose else { return refuse(self, blob::SEAT_NO_VEHICLE, 0) };
-        // A vehicle of another routing bucket does not exist for the player.
-        if self.players.get(&id).is_some_and(|p| p.bucket != e.bucket) {
+        // A vehicle of another routing bucket does not exist for the player. Their own does: their game made it and has it
+        // still (a script moved them after they got out). They drive off in it whatever is answered here, so it comes to
+        // their bucket; refused, they were not seen for as long as they sat in it.
+        let bucket = self.players.get(&id).map_or(e.bucket, |p| p.bucket);
+        let brings = bucket != e.bucket;
+        if brings && (seat != -1 || e.owner != id || e.seats.get(&-1).is_some_and(|s| s.0 != id)) {
             return refuse(self, blob::SEAT_NO_VEHICLE, 0);
         }
         let near = self.player_pos(id).is_some_and(|me| {
@@ -5193,6 +5210,11 @@ impl Core {
         // Its game asks again for the seat it sits in (still at its door when the first answer came): it sits there all the
         // same, and says so only once. Forgotten, the seat went free after SEAT_HOLD_MS with its driver at the wheel.
         let sits = e.seats.get(&seat).is_some_and(|&(h, _, said)| h == id && said);
+        if brings {
+            self.set_entity_routing_bucket(net, bucket);
+            let who = self.who(id);
+            self.log.push(format!("vehicle {net}: comes to routing bucket {bucket}: its owner {who} gets in to drive it"));
+        }
         self.entities.get_mut(&net).unwrap().seats.insert(seat, (id, now, sits));
         if let Some(h) = body_of {
             self.seat_taken_from(h, net, seat, id);

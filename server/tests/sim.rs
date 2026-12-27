@@ -2356,6 +2356,60 @@ mod handover {
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
     }
 
+    #[test]
+    fn a_vehicle_goes_to_its_drivers_routing_bucket() {
+        // A drives, B is beside them. A script moves A, then B, to a world of their own (a race), and both back.
+        let xs = [0.0, 10.0, 4.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, -1), Some(ida));
+        for (bucket, others) in [(5, false), (0, true)] {
+            assert!(w.core.set_player_routing_bucket(ida, bucket));
+            assert_eq!(w.core.entity_bucket(car), Some(bucket), "with its driver");
+            assert!(w.core.set_player_routing_bucket(idb, bucket));
+            w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert!(w.cl[b].remotes.contains_key(&ida) && w.cl[b].remotes.contains_key(&car), "B sees A and the car");
+            assert_eq!(w.cl[b].seats.get(&(car, -1)), Some(&ida), "and who drives it");
+            assert_eq!(w.cl[c].remotes.contains_key(&car), others, "C stayed in the first world");
+        }
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida));
+
+        // A player a script moves without driving takes no car along: B does not own it, and A got out.
+        assert!(w.core.set_player_routing_bucket(idb, 5));
+        assert_eq!(w.core.entity_bucket(car), Some(0));
+        w.cl[a].request_seat(car, -1, false);
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(300, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, -1), None);
+    }
+
+    #[test]
+    fn a_car_left_in_another_routing_bucket_comes_to_its_owner_who_drives_it_again() {
+        let xs = [0.0, 300.0, 4.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, c) = (ids[0], ids[2]);
+        let (ida, idc) = (w.id(a), w.id(c));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert!(w.core.set_player_routing_bucket(ida, 5));
+        assert!(w.core.set_player_routing_bucket(idc, 5));
+        assert!(w.core.set_entity_routing_bucket(car, 0), "a script's own word for the vehicle stands");
+        w.run(300, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.entity_bucket(car), Some(0));
+        // C, who does not own it, still gets nothing of another world; a passenger's seat does not bring it either.
+        w.cl[c].request_seat(car, 0, true);
+        w.cl[a].request_seat(car, 0, true);
+        w.run(300, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.cl[c].refused_seats, vec![(car, 0, 0, blob::SEAT_NO_VEHICLE)]);
+        assert_eq!(w.core.entity_bucket(car), Some(0));
+        w.cl[a].request_seat(car, -1, true);
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.entity_bucket(car), Some(5), "{:?}", w.core.log);
+        assert_eq!(w.core.seat_holder(car, -1), Some(ida));
+        assert!(w.cl[c].remotes.contains_key(&car), "C sees the car A drives");
+    }
+
     fn proximity_world(xs: &[f32]) -> (World, Vec<usize>, u16) {
         let mut w = World::with(Config::default(), Conditions::PERFECT, 7);
         let ids: Vec<usize> = xs.iter().enumerate().map(|(i, _)| w.add(&format!("P{i}"))).collect();
