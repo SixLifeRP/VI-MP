@@ -433,9 +433,7 @@ impl Duis {
             // Only our root page has the bridge.
             Heard::Message(json) => match said(&self.calls, &self.writer, id, &json) {
                 Some(IpcMsg::RootReady) => self.ready(id, true),
-                Some(IpcMsg::Fps(fps)) => {
-                    if let Some(Browser::Cef(host)) = self.open.get(&id).map(|d| &d.browser) { host.frame_rate(fps); }
-                }
+                Some(IpcMsg::Fps(_)) => {} // always FRAME_RATE: see `ready`
                 Some(_) => handle_ipc(&self.writer, &self.proxy, None, &json),
                 None => {}
             },
@@ -589,7 +587,8 @@ impl Duis {
         let Some(d) = self.open.get_mut(&id).filter(|d| d.root_ready) else { return };
         let Some((res, url)) = d.page.take() else { return };
         let post = |json: String| d.post(&RootMsg::plain(json));
-        post(format!(r#"{{"t":"page","res":{},"url":{},"origin":{}}}"#, js_str(&res), js_str(&url), js_str(&cfx_origin(&res))));
+        // Its own limit, as it holds the mouse for good (below): without it the root page would ask for 120.
+        post(format!(r#"{{"t":"page","res":{},"url":{},"origin":{},"fps":{FRAME_RATE}}}"#, js_str(&res), js_str(&url), js_str(&cfx_origin(&res))));
         // The page takes the mouse (SendDuiMouse...): a frame of the root page without the focus lets it through.
         post(format!(r#"{{"t":"focus","res":{},"kb":false,"cursor":true}}"#, js_str(&res)));
         for m in std::mem::take(&mut d.queued) {

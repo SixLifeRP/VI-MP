@@ -31,6 +31,12 @@ addEventListener('message', async e => {
     if (e.data.ask) { const r = await say('ask'); say('answer ' + r.n); }
     if (e.data.size) say(innerWidth + 'x' + innerHeight);
     if (e.data.drawn) requestAnimationFrame(() => requestAnimationFrame(() => say('drawn')));
+    if (e.data.pace) {
+        let frames = 0;
+        const start = performance.now();
+        const frame = now => { frames++; now - start < 2000 ? requestAnimationFrame(frame) : say('pace ' + Math.round(frames / 2)); };
+        requestAnimationFrame(frame);
+    }
     if (e.data.mic) navigator.mediaDevices.getUserMedia({ audio: true }).then(() => say('mic'), err => say(err.name));
 });
 addEventListener('click', e => say('click ' + e.clientX + ',' + e.clientY));
@@ -133,6 +139,13 @@ fn a_dui_has_its_page_messages_callbacks_and_mouse() {
     assert_eq!(text, "ask");
     h.send(TO_REPLY, &[&id, r#"{"n":7}"#]);
     assert_eq!(said(&mut h).0, "answer 7");
+
+    // It holds the mouse for good, which doubles the pace of a page on the screen. Not here: 8 of these may be open.
+    h.send(TO_DUI_MESSAGE, &["1", r#"{"pace":1}"#]);
+    let (text, _) = said(&mut h);
+    println!("{text}");
+    let pace: u32 = text.strip_prefix("pace ").and_then(|n| n.parse().ok()).expect(&text);
+    assert!((1..=70).contains(&pace), "{text}");
 
     // The browser finds the page under the mouse by what it has drawn, a moment after the page itself: more than once.
     h.send(TO_DUI_MESSAGE, &["1", r#"{"drawn":1}"#]);

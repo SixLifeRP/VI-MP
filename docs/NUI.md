@@ -305,6 +305,7 @@ end)
 - **The picture.** The page always has the size that was asked for. Each picture is copied
   whole, so keep to 1920x1080 or less. `SetVimpDuiOnEntity` leaves a
   few pixels out at the edges, so that the texture has a size no other has.
+- **The pace.** The page draws at most 60 times a second, whatever the resource's `ui_page_fps`, and only when it changes.
 - **Limits.** 8 DUIs at once, for all the resources together: each is a browser of its own. The
   picture is opaque, over black. Sound plays at the same volume wherever the object is. There is no keyboard (nor in
   FiveM). Pop-ups, links that open a window, downloads, dialogs and permissions (microphone, camera, location, screen)
