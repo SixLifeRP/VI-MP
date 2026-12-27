@@ -427,7 +427,7 @@ function TriggerClientCallback(name, target, fn, ...) end
 function TriggerClientCallbackAwait(name, target, ...) end
 
 --- Sends a reliable network event from the server to one client or all clients (-1).
---- TriggerClientEvent('chat:addMessage', target, msg) also prints directly into VI:MP's built-in chat (string or table with args, truncated at 150 chars).
+--- TriggerClientEvent('chat:addMessage', target, msg) also prints directly into VI:MP's chat (string or table with args, truncated at 150 chars).
 ---@param eventName string #Client network event name (must be registered with RegisterNetEvent on the client).
 ---@param target integer|string #Target player server ID, or -1 to broadcast to all connected players.
 ---@param ... any #Arguments serialized via msgpack.

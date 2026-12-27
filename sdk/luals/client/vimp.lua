@@ -997,6 +997,12 @@ function SetVimpDuiTexture(dui, texWidth, texHeight, perSecond) end
 ---@return boolean #True when the game took the call.
 function SetVimpEntityScreen(entity, nameHash, height, width, flagA, flagB) end
 
+--- This resource's ui_page draws a part of VI:MP's interface instead of the default page.
+--- The page says vimp-ready once it is loaded and VI:MP then tells it what to show: docs/UI.md, A page of your own. Guard the call for older clients.
+---@param part string #The part of VI:MP's interface this resource's page draws: 'chat' or 'playerlist'.
+---@return boolean #False when there is no such part or this resource has no page.
+function SetVimpInterfacePage(part) end
+
 --- Shows a rectangle of the resource pages inside every game texture of the given size instead of over the screen.
 --- Meant for a render target a script allocated and put on an entity (a phone, a TV): the page is copied into it when the game renders it and at the start of the game's command lists while it only reads it. No arguments: the pages go back over the screen. One resource at a time; cleared when it stops.
 ---@param x? number #Left edge of the page rectangle, a fraction of the screen width.
