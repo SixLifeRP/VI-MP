@@ -32,7 +32,7 @@ cxx "$here/helper.mm" "$wrapper" -framework AppKit -o "$work/helper"
 cp "$here/../host/Host.swift" "$work/main.swift"  # swiftc wants this name for the file that has the program's own code
 xcrun swiftc -target "$target" -O -swift-version 5 -DVIMP_NUI_CEF -import-objc-header "$here/VimpCef.h" \
     "$work/main.swift" "$here/Page.swift" "$work/VimpCef.o" "$wrapper" -lc++ \
-    -framework AppKit -framework IOSurface -framework Metal -framework QuartzCore -o "$work/$name"
+    -framework AppKit -framework CoreVideo -framework IOSurface -framework Metal -framework QuartzCore -o "$work/$name"
 
 plist() { # file, executable, identifier
     cat > "$1" <<PLIST

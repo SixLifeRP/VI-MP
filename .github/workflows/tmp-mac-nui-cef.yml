@@ -89,8 +89,8 @@ jobs:
         if: matrix.part == 'frames'
         run: |
           w="$RUNNER_TEMP/webkit/vimp-nui-host" c="$RUNNER_TEMP/chromium/vimp-nui-host.app/Contents/MacOS/vimp-nui-host"
-          COMPARE_QUICK=1 python3 launcher/macos/nui/cef/compare/compare.py "$RUNNER_TEMP/compare" chromium="$c" pixels,VIMP_NUI_CEF_PIXELS=1="$c" \
-            fps120,VIMP_NUI_CEF_FPS=120="$c" webkit="$w" chromium-again="$c"
+          COMPARE_QUICK=1 python3 launcher/macos/nui/cef/compare/compare.py "$RUNNER_TEMP/compare" chromium="$c" own-clock-60,VIMP_NUI_CEF_FPS=60="$c" \
+            pixels,VIMP_NUI_CEF_PIXELS=1="$c" webkit="$w" chromium-again="$c"
       - name: Pictures, small, for the log
         if: always() && matrix.part == 'checks'
         run: |
