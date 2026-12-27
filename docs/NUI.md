@@ -307,6 +307,13 @@ The helper (`cli/src/dui.rs`) opens each DUI as a WebView2 window of its own, of
 the [in-game mode](#in-game-mode-always-on) does. A thread of `vimp.dll` (`client/dui_surface.cpp`) takes each new
 picture, and `client/page_texture.cpp` copies it into the game's textures of that size, as for `SetVimpPageTexture`.
 The mouse goes to the page through the browser's own protocol, so it needs no focus.
+
+A texture the game keeps rendering gets its copy where the game ends rendering it. One it only reads gets the new
+pictures at the start of the game's command lists, but only half a second after the game last touched it: before that, a
+list that runs in another order than it was recorded could copy into a texture in another state, which a graphics driver
+may hang on. `vimp.log` says `page texture:` when a texture is kept or forgotten and when those copies begin, the counters
+of `GetVimpPageTextureInfo` once a minute, and the same line with `device lost` if the graphics device goes.
+
 `cli/tests/nui_dui.rs` tests the pages, `client/page_texture_test.cpp` the copy into textures, and `dui_test
 <vimp.exe>` the pictures in between: run it by hand on a PC, because GitHub's machines cannot capture a window.
 

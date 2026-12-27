@@ -64,6 +64,23 @@ std::atomic<uint32_t> g_epoch{0};
 std::atomic<uint32_t> g_pictures{0}, g_inList{0}, g_startCopies{0}, g_noTexture{0}, g_noBarrier{0}, g_noUpload{0};
 std::atomic<uint32_t> g_follows{0};  // later barriers of the kept textures
 std::atomic<uint64_t> g_refreshUs{0}, g_refreshMaxUs{0};
+std::atomic<uint32_t> g_heldBack{0};  // list starts with a new picture and no copy: the game still works on the texture
+std::atomic<uint32_t> g_gone{0};      // kept textures the game let go of (or gave the memory of to something else)
+std::atomic<uint64_t> g_lastBarrierCopy{0}, g_lastStartCopy{0};  // GetTickCount64
+// Lines in vimp.log about single events, at most this many for each set(), so that a game that changes textures every
+// frame does not fill it. The line of counters each minute goes on.
+constexpr int kEventLines = 40;
+std::atomic<int> g_eventLines{0};
+template <class... A>
+void event(const char* fmt, A... a) {
+    if (g_eventLines.fetch_sub(1, std::memory_order_relaxed) <= 0) {
+        g_eventLines.store(0, std::memory_order_relaxed);
+        return;
+    }
+    char b[320];
+    std::snprintf(b, sizeof b, fmt, a...);
+    nuisurf::note(std::string("page texture: ") + b);
+}
 // The last sizes of textures seen leaving the render target state that no slot asked for (info(), to find a screen).
 constexpr int kSeen = 16;
 std::atomic<uint32_t> g_seen[kSeen];
@@ -94,6 +111,13 @@ struct Uploads {
 // The game renders a script's texture only in the frames that draw into it; a phone's screen it then only reads. So
 // the last texture of a slot seen leaving the render target state is kept, with the state or layout it was left in,
 // and a new picture is copied into it at the start of a command list of the game's.
+//
+// That state is the last one *recorded*. The game records lists on several threads and submits them in an order of its
+// own, so while it still works on the texture, a list that has just begun may run where the texture is in another state,
+// and a barrier from the wrong state is undefined (a driver may hang on it). So a copy at a list's start waits until the
+// game has recorded no barrier of the texture for kQuietMs, when every list with one has long been submitted. A texture
+// the game renders more often than that needs none: it gets its copies where the game ends rendering it.
+constexpr uint64_t kQuietMs = 500;
 struct Known {
     ID3D12Resource* tex = nullptr;  // a reference of ours
     bool enhanced = false;
@@ -101,6 +125,7 @@ struct Known {
     D3D12_BARRIER_LAYOUT layout = D3D12_BARRIER_LAYOUT_COMMON;
     D3D12_BARRIER_ACCESS access = D3D12_BARRIER_ACCESS_COMMON;
     uint32_t version = 0;  // of the picture in it
+    uint64_t touched = 0;  // GetTickCount64 of the game's last barrier of it
 };
 
 // ---- the slots --------------------------------------------------------------------------------------------------
@@ -130,6 +155,11 @@ Slot g_slots[kAllSlots];
 std::atomic<int> g_onCount{0};  // slots on: at 0 the hooks only call the game's methods
 bool anyOn() { return g_onCount.load(std::memory_order_acquire) > 0; }
 Slot* slotAt(int i) { return i >= 0 && i < kAllSlots ? &g_slots[i] : nullptr; }
+
+std::string nameOf(const Slot& sl) {
+    const int i = static_cast<int>(&sl - g_slots);
+    return i < kSlots ? "slot " + std::to_string(i + 1) : "dui slot " + std::to_string(i - kSlots + 1);
+}
 
 Ask askOf(Slot& sl) {
     AcquireSRWLockShared(&sl.askLock);
@@ -265,6 +295,68 @@ Slot* ours(ID3D12Resource* tex, D3D12_RESOURCE_DESC& d) {
     return nullptr;
 }
 
+// ---- textures no longer kept ------------------------------------------------------------------------------------
+// The GPU may still have to run a copy into them, and Direct3D 12 does not hold what a list uses: our reference goes only
+// when that is long over. By time and not with a fence: a game layer such as VODKA pays for what we put on its queue. A
+// list that runs for 2 s is Windows' limit before it resets the driver. One entry, and one reference, for each texture.
+constexpr uint64_t kRetireMs = 3000;
+struct Retired {
+    ID3D12Resource* tex;
+    uint64_t at;
+};
+SRWLOCK g_retiredLock = SRWLOCK_INIT;
+std::vector<Retired> g_retired;
+std::atomic<uint32_t> g_retiredCount{0};
+
+// Takes over one reference. No lock is held while Direct3D 12 is called.
+void retire(ID3D12Resource* tex) {
+    if (!tex) return;
+    const uint64_t now = GetTickCount64();
+    bool have = false;
+    AcquireSRWLockExclusive(&g_retiredLock);
+    for (Retired& r : g_retired)
+        if (r.tex == tex) {
+            r.at = now;
+            have = true;
+        }
+    if (!have) g_retired.push_back({tex, now});
+    g_retiredCount.store(static_cast<uint32_t>(g_retired.size()), std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_retiredLock);
+    if (have) tex->Release();
+}
+void releaseRetired(uint64_t now) {
+    while (g_retiredCount.load(std::memory_order_acquire)) {
+        ID3D12Resource* tex = nullptr;
+        AcquireSRWLockExclusive(&g_retiredLock);
+        for (size_t i = 0; i < g_retired.size() && !tex; ++i)
+            if (now - g_retired[i].at >= kRetireMs && now >= g_retired[i].at) {
+                tex = g_retired[i].tex;
+                g_retired.erase(g_retired.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        g_retiredCount.store(static_cast<uint32_t>(g_retired.size()), std::memory_order_release);
+        ReleaseSRWLockExclusive(&g_retiredLock);
+        if (!tex) return;
+        tex->Release();
+    }
+}
+// Whether only we still hold `tex`, of which the caller has one reference: the game let go of it, and may already use its
+// memory for something else (a texture placed in a heap). Another thread that looks at the same moment makes this say
+// no; the next look tells.
+bool onlyOurs(ID3D12Resource* tex) {
+    tex->AddRef();
+    const ULONG all = tex->Release();
+    ULONG mine = 1;
+    for (Slot& sl : g_slots) {
+        AcquireSRWLockShared(&sl.knownLock);
+        mine += sl.known.tex == tex;
+        ReleaseSRWLockShared(&sl.knownLock);
+    }
+    AcquireSRWLockShared(&g_retiredLock);
+    for (const Retired& r : g_retired) mine += r.tex == tex;
+    ReleaseSRWLockShared(&g_retiredLock);
+    return all <= mine;
+}
+
 // Any later barrier of a kept texture: its state or layout now, so that a copy at a list's start starts from it
 // (VODKA puts a script's render target back in the render target layout after reading it, and leaves it there).
 thread_local bool t_ours = false;  // our own barriers (a copy at a list's start): not followed
@@ -279,18 +371,42 @@ void follow(ID3D12Resource* tex, bool enhanced, D3D12_RESOURCE_STATES state, D3D
             sl.known.layout = layout;
             sl.known.access = access;
         }
+        if (sl.known.tex == tex) sl.known.touched = GetTickCount64();
+        ReleaseSRWLockExclusive(&sl.knownLock);
+    }
+}
+// A barrier of it that says nothing of its state after (the first half of a split one).
+void touch(ID3D12Resource* tex) {
+    for (Slot& sl : g_slots) {
+        if (tex != sl.knownTex.load(std::memory_order_relaxed)) continue;
+        AcquireSRWLockExclusive(&sl.knownLock);
+        if (sl.known.tex == tex) sl.known.touched = GetTickCount64();
         ReleaseSRWLockExclusive(&sl.knownLock);
     }
 }
 
-// Forgets the slot's kept texture; its reference is dropped after the lock.
-void forget(Slot& sl) {
+// Forgets the slot's kept texture (`only`: if it is still that one). False: there was none.
+bool forget(Slot& sl, ID3D12Resource* only = nullptr) {
     AcquireSRWLockExclusive(&sl.knownLock);
     ID3D12Resource* old = sl.known.tex;
-    sl.known = Known{};
-    sl.knownTex.store(nullptr, std::memory_order_relaxed);
+    if (only && old != only) old = nullptr;
+    if (old) {
+        sl.known = Known{};
+        sl.knownTex.store(nullptr, std::memory_order_relaxed);
+    }
     ReleaseSRWLockExclusive(&sl.knownLock);
-    if (old) old->Release();
+    retire(old);
+    return old != nullptr;
+}
+// The game is done with what is in `tex`: its memory may be another resource's from here on. Kept again when it is
+// rendered again.
+void gone(ID3D12Resource* tex, const char* why) {
+    if (!tex || t_ours) return;
+    for (Slot& sl : g_slots) {
+        if (tex != sl.knownTex.load(std::memory_order_relaxed) || !forget(sl, tex)) continue;
+        g_gone.fetch_add(1, std::memory_order_relaxed);
+        event("%s forgotten: %s", nameOf(sl).c_str(), why);
+    }
 }
 void keep(Slot& sl, ID3D12Resource* tex, const Known& k) {
     tex->AddRef();
@@ -298,9 +414,16 @@ void keep(Slot& sl, ID3D12Resource* tex, const Known& k) {
     ID3D12Resource* old = sl.known.tex;
     sl.known = k;
     sl.known.tex = tex;
+    sl.known.touched = GetTickCount64();
     sl.knownTex.store(tex, std::memory_order_relaxed);
     ReleaseSRWLockExclusive(&sl.knownLock);
-    if (old) old->Release();
+    if (old == tex) old->Release();
+    else retire(old);
+    if (old == tex) return;
+    const D3D12_RESOURCE_DESC d = tex->GetDesc();
+    event("%s keeps %p: %ux%u format %d flags 0x%X, %s layout %d access 0x%X state 0x%X%s", nameOf(sl).c_str(), static_cast<void*>(tex),
+          static_cast<unsigned>(d.Width), d.Height, static_cast<int>(d.Format), static_cast<unsigned>(d.Flags), k.enhanced ? "Barrier" : "ResourceBarrier",
+          static_cast<int>(k.layout), static_cast<unsigned>(k.access), static_cast<unsigned>(k.state), old ? ", in place of another" : "");
 }
 
 // Records the copy into `tex`: before() takes it to the copy destination state, after() back.
@@ -328,6 +451,7 @@ void copyInto(Slot& sl, ID3D12GraphicsCommandList* l, ID3D12Resource* tex, const
     upload->Release();
     sl.copies.fetch_add(1, std::memory_order_relaxed);
     g_inList.fetch_add(1, std::memory_order_relaxed);
+    g_lastBarrierCopy.store(GetTickCount64(), std::memory_order_relaxed);
 }
 
 // ---- the hooks --------------------------------------------------------------------------------------------------
@@ -423,9 +547,14 @@ void onLegacy(LegacyFn real, ID3D12GraphicsCommandList* l, UINT n, const D3D12_R
     real(l, n, b);
     if (t_ours || !anyOn()) return;
     for (UINT i = 0; i < n; ++i) {
-        if (b[i].Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || (b[i].Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY)) continue;
+        if (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) gone(b[i].Aliasing.pResourceBefore, "its memory is another resource's now");
+        if (b[i].Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) continue;
         const D3D12_RESOURCE_TRANSITION_BARRIER& t = b[i].Transition;
         if (!t.pResource) continue;
+        if (b[i].Flags & D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY) {
+            touch(t.pResource);
+            continue;
+        }
         if (!(t.StateBefore & D3D12_RESOURCE_STATE_RENDER_TARGET)) {
             follow(t.pResource, false, t.StateAfter, D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_ACCESS_COMMON);
             continue;
@@ -459,7 +588,11 @@ void onBarrier(BarrierFn real, ID3D12GraphicsCommandList7* l, UINT32 n, const D3
             if (!t.pResource) continue;
             if (t.LayoutBefore != D3D12_BARRIER_LAYOUT_RENDER_TARGET || t.LayoutAfter == D3D12_BARRIER_LAYOUT_RENDER_TARGET ||
                 t.LayoutAfter == D3D12_BARRIER_LAYOUT_UNDEFINED) {
-                if (t.LayoutAfter != D3D12_BARRIER_LAYOUT_UNDEFINED || t.LayoutBefore != D3D12_BARRIER_LAYOUT_UNDEFINED)
+                if (t.LayoutAfter == D3D12_BARRIER_LAYOUT_UNDEFINED && t.LayoutBefore == D3D12_BARRIER_LAYOUT_UNDEFINED)
+                    touch(t.pResource);  // no change of layout
+                else if (t.LayoutAfter == D3D12_BARRIER_LAYOUT_UNDEFINED)
+                    gone(t.pResource, "the game discards what is in it");  // no copy may go in, nor a barrier back to this
+                else
                     follow(t.pResource, true, D3D12_RESOURCE_STATE_COMMON, t.LayoutAfter, t.AccessAfter);
                 continue;
             }
@@ -551,7 +684,7 @@ void** g_executeSlot = nullptr;
 // A new picture of a slot for the texture the game only reads now: copied at the start of a direct command list of
 // the game's, right after its Reset. Never a submission of ours: a game layer such as VODKA pays for each one with a
 // wait for the GPU (seen: 0.2 frames a second, 20.12.2026). At most the slot's rate, as a page that moves changes
-// every frame.
+// every frame. Only once the game leaves the texture alone (kQuietMs).
 void refreshSlot(Slot& sl, ID3D12GraphicsCommandList* l, uint64_t now) {
     const uint32_t version = sl.version.load(std::memory_order_acquire);
     if (!version || now - sl.lastRefresh.load(std::memory_order_relaxed) < sl.gapMs.load(std::memory_order_relaxed)) return;
@@ -565,6 +698,16 @@ void refreshSlot(Slot& sl, ID3D12GraphicsCommandList* l, uint64_t now) {
     if (!k.tex || version == k.version) {
         if (!k.tex) g_noTexture++;
         else k.tex->Release();
+        return;
+    }
+    if (now < k.touched + kQuietMs) {
+        g_heldBack.fetch_add(1, std::memory_order_relaxed);
+        k.tex->Release();
+        return;
+    }
+    if (onlyOurs(k.tex)) {
+        gone(k.tex, "the game let go of it");
+        retire(k.tex);
         return;
     }
     const D3D12_RESOURCE_DESC d = k.tex->GetDesc();
@@ -595,14 +738,16 @@ void refreshSlot(Slot& sl, ID3D12GraphicsCommandList* l, uint64_t now) {
     src.pResource = upload;
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     src.PlacedFootprint = foot;
+    // SYNC_ALL does not go with "no access": the game's next barrier of it says what it needs.
+    const D3D12_BARRIER_ACCESS access = k.access == D3D12_BARRIER_ACCESS_NO_ACCESS ? D3D12_BARRIER_ACCESS_COMMON : k.access;
     const auto turn = [&](bool toCopy) {
         if (l7) {
             D3D12_TEXTURE_BARRIER b{};
             b.pResource = k.tex;
             b.SyncBefore = toCopy ? D3D12_BARRIER_SYNC_ALL : D3D12_BARRIER_SYNC_COPY;
             b.SyncAfter = toCopy ? D3D12_BARRIER_SYNC_COPY : D3D12_BARRIER_SYNC_ALL;
-            b.AccessBefore = toCopy ? k.access : D3D12_BARRIER_ACCESS_COPY_DEST;
-            b.AccessAfter = toCopy ? D3D12_BARRIER_ACCESS_COPY_DEST : k.access;
+            b.AccessBefore = toCopy ? access : D3D12_BARRIER_ACCESS_COPY_DEST;
+            b.AccessAfter = toCopy ? D3D12_BARRIER_ACCESS_COPY_DEST : access;
             b.LayoutBefore = toCopy ? k.layout : D3D12_BARRIER_LAYOUT_COPY_DEST;
             b.LayoutAfter = toCopy ? D3D12_BARRIER_LAYOUT_COPY_DEST : k.layout;
             D3D12_BARRIER_GROUP g{};
@@ -627,7 +772,10 @@ void refreshSlot(Slot& sl, ID3D12GraphicsCommandList* l, uint64_t now) {
     AcquireSRWLockExclusive(&sl.knownLock);
     if (sl.known.tex == k.tex) sl.known.version = upVersion;
     ReleaseSRWLockExclusive(&sl.knownLock);
-    k.tex->Release();
+    if (g_lastStartCopy.exchange(now, std::memory_order_relaxed) <= k.touched)
+        event("%s: copies at list starts now, layout %d access 0x%X state 0x%X, last barrier %llu ms ago", nameOf(sl).c_str(), static_cast<int>(k.layout),
+              static_cast<unsigned>(k.access), static_cast<unsigned>(k.state), static_cast<unsigned long long>(now - k.touched));
+    retire(k.tex);  // the list may run after the slot has let go of the texture
     sl.lastRefresh.store(now, std::memory_order_relaxed);
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&f);
@@ -644,14 +792,39 @@ void refresh(ID3D12GraphicsCommandList* l) {
         if (sl.on.load(std::memory_order_acquire)) refreshSlot(sl, l, now);
 }
 
+// To vimp.log: the counters once a minute, and at once when the graphics device is lost while a page is in a texture.
+constexpr uint64_t kReportMs = 60000, kLookMs = 100;
+std::atomic<uint64_t> g_reported{0}, g_looked{0};
+std::atomic<bool> g_lost{false};
+void report(ID3D12CommandQueue* q) {
+    const uint64_t now = GetTickCount64();
+    uint64_t was = g_looked.load(std::memory_order_relaxed);
+    if (now - was < kLookMs || !g_looked.compare_exchange_strong(was, now, std::memory_order_relaxed)) return;
+    ID3D12Device* dev = nullptr;
+    if (SUCCEEDED(q->GetDevice(IID_PPV_ARGS(&dev))) && dev) {
+        const HRESULT hr = dev->GetDeviceRemovedReason();
+        dev->Release();
+        if (FAILED(hr) && !g_lost.exchange(true, std::memory_order_relaxed)) {
+            char b[64];
+            std::snprintf(b, sizeof b, "page texture: device lost (0x%08lX) | ", static_cast<unsigned long>(hr));
+            nuisurf::note(b + info());
+        }
+    }
+    if (now - g_reported.load(std::memory_order_relaxed) < kReportMs) return;
+    g_reported.store(now, std::memory_order_relaxed);
+    nuisurf::note("page texture: " + info());
+}
+
 void STDMETHODCALLTYPE executeHook(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
     InHook in;
     const ExecuteFn execute = g_execute.load(std::memory_order_acquire);
+    if (g_retiredCount.load(std::memory_order_acquire)) releaseRetired(GetTickCount64());
     if (anyOn()) {
         for (UINT i = 0; i < n; ++i)
             if (lists[i]) hookList(static_cast<ID3D12GraphicsCommandList*>(lists[i]));
     }
     execute(q, n, lists);
+    if (anyOn()) report(q);
 }
 
 bool install(std::string& why) {
@@ -712,6 +885,8 @@ bool set(int slot, const Ask& a, std::string& why) {
     ReleaseSRWLockExclusive(&sl->askLock);
     if (same) return true;
     forget(*sl);
+    g_eventLines.store(kEventLines, std::memory_order_relaxed);
+    event("%s on: %ux%u", nameOf(*sl).c_str(), a.tw, a.th);
     AcquireSRWLockExclusive(&sl->pixLock);
     sl->version.store(0, std::memory_order_release);
     ReleaseSRWLockExclusive(&sl->pixLock);
@@ -730,6 +905,7 @@ void clear(int slot) {
     g_onCount.fetch_sub(1, std::memory_order_acq_rel);
     if (slot < kSlots) g_epoch.fetch_add(1, std::memory_order_acq_rel);
     forget(*sl);  // the script frees its texture after this
+    event("%s off, %u copies", nameOf(*sl).c_str(), sl->copies.load(std::memory_order_relaxed));
 }
 void clear() {
     for (int i = 0; i < kSlots; ++i) clear(i);
@@ -748,10 +924,17 @@ void setRate(uint32_t perSecond) { setRate(0, perSecond); }
 std::string info() {
     std::string out;
     char b[512];
+    const uint64_t now = GetTickCount64();
+    const auto ago = [&](const std::atomic<uint64_t>& at) {
+        const uint64_t t = at.load(std::memory_order_relaxed);
+        return t && now >= t ? static_cast<long long>(now - t) : -1ll;
+    };
     std::snprintf(b, sizeof b, "pictures %u | at barriers %u, at list starts %u | not copied: no texture %u, no Barrier %u, no upload %u | "
-                  "list-start copies took %llu us, longest %llu us, later barriers %u",
+                  "list-start copies took %llu us, longest %llu us, later barriers %u | "
+                  "last at a barrier %lld ms ago, at a list start %lld ms ago | held back %u, gone %u, let go soon %u",
                   g_pictures.load(), g_inList.load(), g_startCopies.load(), g_noTexture.load(), g_noBarrier.load(), g_noUpload.load(),
-                  static_cast<unsigned long long>(g_refreshUs.load()), static_cast<unsigned long long>(g_refreshMaxUs.load()), g_follows.load());
+                  static_cast<unsigned long long>(g_refreshUs.load()), static_cast<unsigned long long>(g_refreshMaxUs.load()), g_follows.load(), ago(g_lastBarrierCopy), ago(g_lastStartCopy),
+                  g_heldBack.load(), g_gone.load(), g_retiredCount.load());
     out = b;
     out += " | rendered:";
     for (auto& v : g_seen)
@@ -766,9 +949,10 @@ std::string info() {
         AcquireSRWLockShared(&sl.knownLock);
         const Known k = sl.known;
         ReleaseSRWLockShared(&sl.knownLock);
-        std::snprintf(b, sizeof b, " | %s %d: %ux%u%s version %u copies %u texture %s layout %d state %d version %u gap %llu ms", i < kSlots ? "slot" : "dui slot", i < kSlots ? i + 1 : i - kSlots + 1, a.tw, a.th,
+        std::snprintf(b, sizeof b, " | %s %d: %ux%u%s version %u copies %u texture %s layout %d state %d version %u gap %llu ms, last barrier %lld ms ago", i < kSlots ? "slot" : "dui slot", i < kSlots ? i + 1 : i - kSlots + 1, a.tw, a.th,
                       sl.paused.load() ? " paused" : "", sl.version.load(), sl.copies.load(), k.tex ? "kept" : "none", static_cast<int>(k.layout),
-                      static_cast<int>(k.state), k.version, static_cast<unsigned long long>(sl.gapMs.load()));
+                      static_cast<int>(k.state), k.version, static_cast<unsigned long long>(sl.gapMs.load()),
+                      k.tex && now >= k.touched ? static_cast<long long>(now - k.touched) : -1ll);
         out += b;
     }
     return out;

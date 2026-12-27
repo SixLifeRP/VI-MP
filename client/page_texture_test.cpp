@@ -217,6 +217,43 @@ void pure() {
     expect(flat, "one colour scaled stays that colour, opaque");
 }
 
+// The game frees a texture without a word while a page is in it: no copy goes into it any more, and our reference is
+// dropped, but only when the GPU is long done.
+template <class Say>
+void letGo(Gpu& g, DXGI_FORMAT f, bool enhanced, const Say& say) {
+    constexpr uint32_t w = 64, h = 48;
+    const std::vector<uint32_t> bits(static_cast<size_t>(w) * h, 0xFF123456u);
+    const auto show = [&] { pagetex::feed(pagetex::kSlots, reinterpret_cast<const uint8_t*>(bits.data()), w, h); };
+    const auto refs = [](ID3D12Resource* t) {
+        t->AddRef();
+        return t->Release();
+    };
+    std::string why;
+    Screen dead(g, f, enhanced, w, h), tick(g, f, enhanced, w, h + 2);
+    Sleep(3100);
+    tick.frame(1, 1);  // what the slots cleared before this kept is let go of
+    const ULONG own = refs(dead.tex);
+    expect(pagetex::set(pagetex::kSlots, pagetex::Ask{0, 0, 1, 1, w, h}, why), say("a DUI on a texture that will go"));
+    show();
+    dead.frame(1, 1);
+    dead.frame(1, 1);
+    expect(pagetex::copies(pagetex::kSlots) > 0 && refs(dead.tex) == own + 1, say("it is kept with one reference"));
+    ID3D12Resource* watch = dead.tex;  // valid while pagetex holds it; read only then
+    dead.close();
+    expect(refs(watch) == own, say("the game's reference is gone, ours is not"));
+    const uint32_t before = pagetex::copies(pagetex::kSlots);
+    Sleep(600);
+    show();
+    tick.frame(1, 1);
+    expect(pagetex::copies(pagetex::kSlots) == before, say("no copy into a texture the game let go of"));
+    expect(pagetex::info().find("let go soon 1") != std::string::npos, say("it waits for the GPU"));
+    pagetex::clear(pagetex::kSlots);
+    Sleep(3100);
+    tick.frame(1, 1);
+    expect(pagetex::info().find("let go soon 0") != std::string::npos, say("and is let go of after that, also with every slot off"));
+    tick.close();
+}
+
 void gpu(Gpu& g, DXGI_FORMAT f, bool enhanced) {
     char what[160];
     const auto say = [&](const char* s) {
@@ -264,6 +301,13 @@ void gpu(Gpu& g, DXGI_FORMAT f, bool enhanced) {
     page[80 * kPageW + 45] = 0xFF00AA00u;
     give(nuisurf::Rect{40, 70, 50, 90});
     expect(s.frame(45, 80, true, true) == raw(0xFF00AA00u), say("rendered once more, and left to be read"));
+    // Not at once: lists with the game's barriers may still be on their way (page_texture.cpp: kQuietMs).
+    page[80 * kPageW + 45] = 0xFF00BB00u;
+    give(nuisurf::Rect{40, 70, 50, 90});
+    Sleep(60);
+    expect(s.frame(45, 80, false) == raw(0xFF00AA00u), say("no copy at a list's start right after the game's own barriers"));
+    Sleep(600);
+    expect(s.frame(45, 80, false) == raw(0xFF00BB00u), say("and one when the game leaves the texture alone"));
     for (uint32_t i = 0; i < 9; ++i) {
         Sleep(60);  // a texture only read gets at most 30 pictures a second (page_texture.cpp: g_gapMs; the tick clock steps 16 ms)
         page[80 * kPageW + 45] = 0xFF000000u | (i * 11 + 3) << 8;
@@ -321,6 +365,7 @@ void gpu(Gpu& g, DXGI_FORMAT f, bool enhanced) {
     expect(other.frame(45, 80) == raw(0xFF405060u), say("clearing the pages' slots leaves the DUI"));
     pagetex::clear(pagetex::kSlots);
     expect(other.frame(45, 80) == red, say("the DUI cleared"));
+    letGo(g, f, enhanced, say);
     expect(g.dev->GetDeviceRemovedReason() == S_OK && g.errors() == 0, say("no Direct3D error"));
     other.close();
     s.close();

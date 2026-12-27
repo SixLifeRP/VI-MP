@@ -6,8 +6,8 @@
 // SET_TEXT_RENDER_ID selects it each frame so that the game renders it. Here, when the game ends rendering a texture
 // of that size (the barrier out of the render target state), the page's rectangle is copied into it, in the game's
 // own command list. A copy changes no state of the list, so the game goes on as if nothing had happened. A texture the
-// game then only reads (a phone's screen is drawn once) gets each new picture in a command list of ours, submitted
-// ahead of the game's on its queue. The same rectangle is left out of the pages drawn over the screen.
+// game then only reads (a phone's screen is drawn once) gets each new picture at the start of a command list of the
+// game's, once the game has left it alone for half a second (page_texture.cpp: kQuietMs says why). The same rectangle is left out of the pages drawn over the screen.
 //
 // A Direct3D 12 command list has a method table of its own while it records (made by Reset) and its class's table
 // while it is closed. So: the classes are learnt from the lists the game submits (ExecuteCommandLists), Reset is
@@ -72,7 +72,8 @@ bool set(const Ask& a, std::string& why);
 // Copies a second into a texture the game only reads (default 30; tuning while this is tried in the game).
 void setRate(int slot, uint32_t perSecond);
 void setRate(uint32_t perSecond);
-// The texture is forgotten here (and its reference dropped): the script frees it after this.
+// The texture is forgotten here: the script frees it after this. Our reference goes some seconds later, when the GPU
+// is done with every copy.
 void clear(int slot);
 void clear();  // every slot of the pages
 // Paused: the rectangle is drawn over the screen again and no new picture goes into the texture, which stays known,
