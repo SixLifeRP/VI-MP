@@ -4,8 +4,7 @@
 //!
 //!   VIMP_TEST_NUI_EXE=...\nui-cef\vimp_nui_game.exe cargo test --release -p vimp --test nui_load -- --nocapture
 //!
-//! VIMP_TEST_NUI_ARGS adds Chromium switches, to compare. Without VIMP_TEST_NUI_EXE it does nothing: WebView2 does not
-//! say what its pages take.
+//! Without VIMP_TEST_NUI_EXE it does nothing: WebView2 does not say what its pages take.
 #![cfg(windows)]
 
 mod nui_helper;
@@ -91,9 +90,7 @@ fn each_page_has_its_process_and_a_still_one_draws_nothing() {
     if std::env::var_os("VIMP_TEST_NUI_EXE").is_none_or(|v| v.is_empty()) {
         return;
     }
-    let extra = std::env::var("VIMP_TEST_NUI_ARGS").unwrap_or_default();
-    let extra: Vec<&str> = extra.split_whitespace().collect();
-    let mut h = Helper::start("load", &extra);
+    let mut h = Helper::start("load", &[]);
     h.next(FROM_HELLO);
     println!("LOAD | pages | what they do | pictures/s | pages' processor | pages' memory | the rest's | its memory | in all");
     let mut up = 0;
@@ -107,10 +104,8 @@ fn each_page_has_its_process_and_a_still_one_draws_nothing() {
         }
         let still = Use::measure(&mut h, 3);
         still.print(pages, "still");
-        if extra.is_empty() {
-            let own = still.rows.iter().filter(|r| r.0.starts_with("hud") && r.2 > 0).count();
-            assert_eq!(own, pages, "a process of its own for each resource: {:?}", still.rows);
-        }
+        let own = still.rows.iter().filter(|r| r.0.starts_with("hud") && r.2 > 0).count();
+        assert_eq!(own, pages, "each resource's own numbers: {:?}", still.rows);
         assert!(still.pictures < 1.0, "pictures of pages that do not move: {}", still.pictures);
 
         for i in 1..=pages {

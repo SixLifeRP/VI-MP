@@ -120,6 +120,10 @@ video. When only a page with 30 moves, everything is drawn 30 times a second. Wh
 goes at the quicker pace: the slower page still gets `requestAnimationFrame` at its own, but its CSS animations and videos
 go at the picture's, because Chromium draws them with the rest.
 
+Measured in Windows on a machine without a graphics card (`cli/tests/nui_load.rs`), one page with a moving bar, all of
+Chromium: 36 % of a processor core at 120 pictures a second, 22 % at 60, 12 % at 30. Ten small pages take about 240 MB
+between them, in a process for each resource, and next to nothing while they are still.
+
 `resmon` in the F8 console shows what each page takes ([CONSOLE.md](CONSOLE.md#resmon)).
 
 The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `u32 length` and bytes):
