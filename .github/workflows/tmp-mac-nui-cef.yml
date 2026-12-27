@@ -164,7 +164,7 @@ jobs:
           if ($LASTEXITCODE) { throw "Client gameEventTriggered test failed" }
 
       # To try a pull request's client in the game before it is merged. Not a release, and gone after 3 days.
-      - uses: actions/upload-artifact@v4 && github.event_name == 'pull_request'
+      - uses: actions/upload-artifact@v4
         with:
           name: vimp-dll-untested
           path: build/client/Release/vimp.dll
