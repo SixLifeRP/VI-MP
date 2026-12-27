@@ -65,6 +65,12 @@ jobs:
           brew install -q mingw-w64
           bash tools/package-macos-launcher.sh "$RUNNER_TEMP/out"
           ls -l "$RUNNER_TEMP/out"; cat "$RUNNER_TEMP/out/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        if: matrix.part == 'launcher'
+        with:
+          name: mac-launcher
+          path: ${{ runner.temp }}/out/*.zip
+          retention-days: 7
 
   player-client:
     name: player sync client (Windows, no game)
@@ -212,4 +218,47 @@ jobs:
         with:
           name: vimp-dll
           path: build/client/Release/vimp.dll
+          retention-days: 7
+
+  test-app:
+    name: the app with this branch's client
+    needs: [mac, player-client]
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: mac-launcher, path: launcher }
+      - uses: actions/download-artifact@v4
+        with: { name: vimp-dll, path: client }
+      - name: Put the client in the app and sign it again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          v=0.4.0-beta.3 z=VI-MP-v0.4.0-beta.3-windows-x64
+          gh release download "v$v" -R "$GITHUB_REPOSITORY" -p "$z.zip" -p SHA256SUMS.txt -D release
+          unzip -j -q "release/$z.zip" '*/vimp.exe' -d exe
+          sum=$(shasum -a 256 exe/vimp.exe | cut -d' ' -f1)
+          tr -d '\r' < release/SHA256SUMS.txt | grep -i "^$sum .*vimp.exe$"
+          ditto -x -k launcher/*.zip app
+          app="app/VI-MP CEF 3.app"
+          mv app/VI-MP.app "$app"
+          play="$app/Contents/Resources/PlayClient"
+          mkdir "$play"
+          cp exe/vimp.exe "$play/vimp.exe"
+          cp client/vimp.dll "$play/vimp.asi"
+          plutil -insert VIMPPlayClientVersion -string "$v" "$app/Contents/Info.plist"
+          codesign --force --timestamp=none --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" VI-MP-CEF-3.zip
+          ditto -x -k VI-MP-CEF-3.zip check
+          codesign --verify --deep --strict "check/VI-MP CEF 3.app"
+          cmp client/vimp.dll "check/VI-MP CEF 3.app/Contents/Resources/PlayClient/vimp.asi"
+          find "$app" -type f | head -60
+          strings -a client/vimp.dll | grep -c WINMAC_METAL_ASPECT_16_9
+          shasum -a 256 VI-MP-CEF-3.zip client/vimp.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VI-MP-CEF-3
+          path: VI-MP-CEF-3.zip
           retention-days: 7
