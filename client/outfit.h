@@ -535,8 +535,10 @@ struct Early {
     }
 };
 
-// How many copies keep an outfit of the game's pool at once: the one being put on and those only kept.
-constexpr int kMaxKept = 6;
+// How many copies keep an outfit of the game's pool at once: the one being put on and those only kept. The game makes 192
+// (0xC0) as it starts and gives out the first free one (read in the exe, build 1.0.2.1: the handler of the native that makes
+// one). At 6, each kept for 8 s, twenty copies took 25 s, though one is loaded in 0.2 s (45 in real players' logs).
+constexpr int kMaxKept = 32;
 
 // Which copy is dressed next: the lowest. A copy never dressed goes before one that changes clothes, and a near one
 // before a far one; each second of waiting counts as 10 m nearer, so none waits on the others forever.

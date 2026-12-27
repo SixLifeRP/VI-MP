@@ -248,7 +248,7 @@ int main() {
         }
         std::printf("6 copies on after %llu ms, 20 after %llu ms\n", (unsigned long long)sixOn, (unsigned long long)firstOn);
         check(sixOn > 0 && sixOn < 2000, "the first 6 copies dressed in under 2 s (it was 9 s)");
-        check(firstOn > 0 && firstOn < 45000, "20 copies dressed in under 45 s (it was 190 s)");
+        check(firstOn > 0 && firstOn < 6000, "20 copies dressed in under 6 s (it was 190 s, then 25 s)");
         check(most <= kMaxKept, "never more outfits kept than the limit");
     }
     // Not loaded in 10 s: released and tried again 2 s later, three attempts in all.
