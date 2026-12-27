@@ -35,7 +35,7 @@ function fixture() {
         }
         clock = end;
     }
-    const root = { URL, TextEncoder, location: new URL(ROOT), ...timer };
+    const root = { URL, TextEncoder, location: new URL(ROOT), Date: { now: () => clock + 1e6 }, ...timer };
     function trigger(ctx, name, data) {
         ctx.listeners.get(name)?.forEach(fn => fn(data));
     }
@@ -76,8 +76,10 @@ function fixture() {
             },
         },
     };
+    const paces = [];
     root.ipc = { postMessage(json) {
         const item = JSON.parse(json);
+        if (item.t === 'fps') paces.push(item.fps);
         if (item.t === 'call') {
             if (root.failIpc) throw new Error('IPC closed');
             calls.push(item);
@@ -137,7 +139,7 @@ function fixture() {
         const frame = frames.get(`https://cfx-nui-${fromName}`);
         message(root, source || frame.contentWindow, origin || frame.origin, { __vimpCancel: 1, id, gen });
     }
-    return { root, webview, timers, calls, browser, frames, makeDocument, outstanding, sendCancel, tick, trigger };
+    return { root, webview, timers, calls, paces, browser, frames, makeDocument, outstanding, sendCancel, tick, trigger };
 }
 
 test('resource z-index controls drawing independently of focus and is removed on restart', () => {
@@ -533,4 +535,47 @@ test('nui:// in a directly assigned style is rewritten, on its own element and i
     styles.mutate([{ type: 'childList', addedNodes: [{ nodeType: 3 }, outer] }]);
     assert.equal(outer.style.cssText, 'background: url(https://cfx-nui-shop/c.png);');
     assert.equal(inner.style.cssText, 'background: url(https://cfx-nui-shop/a.png), url(https://cfx-nui-bag/b.png);');
+});
+
+test('the pages are drawn as often as the quickest one that moves needs', () => {
+    const f = fixture(), pace = () => f.paces.at(-1);
+    const open = (name, fps) => {
+        const origin = `https://cfx-nui-${name}`;
+        f.root.__vimpPage(name, `${origin}/index.html`, origin, fps);
+        f.makeDocument(name, true);
+    };
+    const moves = (name, on) => f.trigger(f.root, 'message', {
+        source: f.frames.get(`https://cfx-nui-${name}`).contentWindow, origin: `https://cfx-nui-${name}`, data: { __vimpMoves: on },
+    });
+    open('chat', 30);
+    assert.equal(pace(), 30);
+    open('menu');
+    assert.equal(pace(), 60, 'nothing seen to move: what any page may need');
+    f.root.__vimpMsg('chat', {});
+    assert.equal(pace(), 30, 'only the chat moves');
+    f.tick(400);
+    f.root.__vimpMsg('chat', {});
+    f.tick(400);
+    assert.equal(pace(), 30, 'its last message is recent');
+    f.tick(600);
+    assert.equal(pace(), 60);
+    moves('menu', true);
+    moves('chat', true);
+    assert.equal(pace(), 60, 'the quickest one');
+    f.root.__vimpFocus('menu', true, false);
+    assert.equal(pace(), 60, 'the keyboard alone');
+    f.root.__vimpFocus('menu', true, true);
+    assert.equal(pace(), 120, 'the mouse');
+    f.root.__vimpFocus('chat', true, true);
+    assert.equal(pace(), 60, "a page's own limit holds while it is used too");
+    f.root.__vimpFocus('', false, false);
+    moves('menu', false);
+    assert.equal(pace(), 30);
+    moves('chat', false);
+    open('needle', 120);
+    assert.equal(pace(), 60, 'a quick page that is still');
+    moves('needle', true);
+    assert.equal(pace(), 120);
+    f.root.__vimpDrop('needle');
+    assert.equal(pace(), 60);
 });

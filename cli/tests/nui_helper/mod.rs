@@ -68,6 +68,12 @@ impl Helper {
         self.next_of(&[kind]).1
     }
 
+    /// Drops the frames of `kind` that came while another one was awaited.
+    #[allow(dead_code)] // each test has its own copy of this file
+    pub fn forget(&mut self, kind: u8) {
+        self.waiting.retain(|(k, _)| *k != kind);
+    }
+
     /// The next frame of any of `kinds`, with its kind.
     pub fn next_of(&mut self, kinds: &[u8]) -> (u8, Vec<String>) {
         if let Some(at) = self.waiting.iter().position(|(k, _)| kinds.contains(k)) {

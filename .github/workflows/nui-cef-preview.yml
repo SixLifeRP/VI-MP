@@ -124,6 +124,19 @@ jobs:
           cargo test --release --locked -p vimp --test nui_dui --test ingame -- --test-threads=1 --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+      - name: What pages take, by how many there are and how often they are drawn
+        env:
+          VIMP_TEST_NUI_EXE: ${{ runner.temp }}\VI-MP-NUI-CEF-Game\nui-cef\vimp_nui_game.exe
+        run: |
+          cargo test --release --locked -p vimp --test nui_load -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: TEMPORARY the same with the pages sharing processes
+        env:
+          VIMP_TEST_NUI_EXE: ${{ runner.temp }}\VI-MP-NUI-CEF-Game\nui-cef\vimp_nui_game.exe
+          VIMP_TEST_NUI_ARGS: --disable-site-isolation-trials --disable-features=IsolateOrigins,site-per-process --renderer-process-limit=1
+        run: cargo test --release --locked -p vimp --test nui_load -- --nocapture
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'

@@ -4007,6 +4007,32 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_say_how_often_they_are_drawn() {
+        assert_eq!(parse_ipc(r#"{"t":"fps","fps":30}"#), Some(IpcMsg::Fps(30)));
+        for bad in [r#"{"t":"fps","fps":0}"#, r#"{"t":"fps","fps":1000}"#, r#"{"t":"fps"}"#] {
+            assert_eq!(parse_ipc(bad), None);
+        }
+        assert!(ROOT.contains(&format!("PAGE_FPS={PAGE_FPS},TOP_FPS={TOP_FPS}")));
+    }
+
+    #[test]
+    fn resmon_says_whose_each_process_is() {
+        let pages: HashSet<String> = ["Phone".to_string(), "hud".to_string()].into();
+        let text = "browser\t2.00\t90000\tBrowser\ngpu\t7.50\t80000\tGPU Process\nutility\t0.50\t10000\tUtility: Network Service\n\
+                    renderer\t1.00\t40000\tTab: nui.localhost\nrenderer\t3.25\t50000\tSubframe: https://cfx-nui-phone/\n\
+                    worker\t3.25\t50000\tDedicated worker: https://cfx-nui-phone/w.js\nrenderer\t0.00\t30000\tSubframe: https://cfx-nui-hud\n\
+                    renderer\t0.10\t20000\tSubframe: http://personal.localhost/\nnonsense\n";
+        let costs = page_costs(text, &pages);
+        let of = |name: &str| costs.iter().find(|r| r.0 == name).map(|r| (r.1, r.2));
+        assert_eq!(of("Phone"), Some((3.25, 50000)), "a worker is in its page's process");
+        assert_eq!(of("hud"), Some((0.0, 30000)));
+        assert_eq!(of("(graphics)"), Some((7.5, 80000)));
+        assert_eq!(of("(browser)"), Some((3.5, 140000)));
+        assert_eq!(of("(your pages)"), Some((0.1, 20000)));
+        assert_eq!(costs.len(), 5);
+    }
+
+    #[test]
     fn a_page_reports_its_microphone_and_webcam() {
         assert_eq!(
             parse_ipc(r#"{"t":"media","res":"phone","mic":1,"cam":0}"#),
