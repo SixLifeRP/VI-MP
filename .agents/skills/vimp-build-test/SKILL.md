@@ -27,7 +27,7 @@ cargo test --release --workspace
 
 `tools/test-client.sh` builds and runs every `client/*_test.cpp` that needs neither Windows nor the game, a few at a
 time (give it names to run only those). `--server target/release/vimp-server` adds `wire_test`, the client's protocol
-against a live server. A pull request runs both.
+against a live server. A pull request that changes the client runs the first; a merge into `develop` runs both.
 
 ## C++ Client (`vimp.dll`) and Unit Tests
 

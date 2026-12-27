@@ -1,7 +1,12 @@
-# The tests of a pull request: the crates that build on Linux, the client's tests that need no game (plain C++),
-# and the launcher's own tests on Windows (how it finds each game layer: larp, VODKA, VIctory...).
-# It publishes nothing and reads no secret. A release still runs every test itself (release.yml).
-# It also runs on a push to develop: only those runs save the caches (Rust's built dependencies),
+# The tests, in three sizes:
+#   - a pull request runs as little as possible (job quick, Linux only): the server's tests when it changes the server,
+#     the protocol or the bots, and the client's tests that need no game (plain C++) when it changes the client;
+#   - a push to develop (a merge) runs all the Linux tests, and on Windows builds what changed: the launcher with its
+#     tests, or the client with its script API tests;
+#   - every beta and stable release runs all of them before it is published (release.yml calls this file), and so does
+#     Actions > Tests > Run workflow, on any branch: use it before merging something risky.
+# It publishes nothing and reads no secret.
+# Only the runs on develop save the caches (Rust's built dependencies),
 # because a pull request can read the caches of its base branch but not those of another pull request. A pull request
 # only reads them, so dozens of pull requests do not push each other's caches out of the repository's 10 GB.
 name: Tests
@@ -17,17 +22,102 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**.md'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Called by release.yml, which runs the launcher's and the arm64 server's tests itself
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # A release has a group of its own: the push that starts it starts these tests too, and neither may cancel the other.
+  group: tests-${{ inputs.release && 'release-' || '' }}${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
 
 jobs:
+  # All that a pull request runs.
+  quick:
+    name: quick tests (Linux)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 2
+
+      # The pull request is checked out merged into its base: the merge's first parent is that base, up to date.
+      - name: What it changes
+        id: changed
+        run: |
+          changed() { git diff --quiet HEAD^1 HEAD -- "$@" && echo false || echo true; }
+          {
+            echo "rust=$(changed server proto bot server-data Cargo.toml Cargo.lock third_party/cfxlua third_party/mlua-sys)"
+            echo "client=$(changed client proto tools/test-client.sh)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.rust == 'true'
+        with:
+          shared-key: tests-linux
+          save-if: false
+
+      - name: cargo test
+        if: steps.changed.outputs.rust == 'true'
+        run: cargo test --release --locked -p vimp-proto -p vimp-server -p vimp-bot
+
+      - name: The client's tests
+        if: steps.changed.outputs.client == 'true'
+        run: tools/test-client.sh
+
+  # What to run after a merge or before a release. full: every test. client, launcher: whether the Windows jobs have something to test.
+  scope:
+    name: what to test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      client: ${{ steps.scope.outputs.client }}
+      launcher: ${{ steps.scope.outputs.launcher }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare the changes with their base
+        id: scope
+        env:
+          RELEASE: ${{ inputs.release }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.before }}
+        run: |
+          full=false client=true launcher=true
+          if [ "$RELEASE" = true ]; then
+            full=true launcher=false
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            full=true
+          elif git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            changed() { ! git diff --quiet "$BASE" HEAD -- "$@"; }
+            changed client proto dotnet third_party/cfxlua \
+              server/src/script.rs server/src/prelude.lua server/src/prelude_compat.lua \
+              server/src/prelude_runtimes.lua server/src/js_api.js server/src/js_host.js \
+              tools/fetch-opus.ps1 tools/fetch-v8.ps1 .github/workflows/test.yml .github/workflows/release.yml || client=false
+            changed cli launcher proto assets packaging client/nui_surface.h Cargo.toml Cargo.lock \
+              .github/workflows/test.yml || launcher=false
+          else
+            echo 'The comparison base is unavailable: testing the client and the launcher'
+          fi
+          printf 'full=%s\nclient=%s\nlauncher=%s\n' "$full" "$client" "$launcher" | tee -a "$GITHUB_OUTPUT"
+
   linux:
     name: proto, server, bot (Linux)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -154,10 +244,11 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/map_preview" tools/map_preview.cpp
           python3 tools/test_map_preview.py "$RUNNER_TEMP/map_preview"
 
-  # The release also builds the server for arm64 (release.yml, linux-server): built and tested here too, so a change
-  # that only breaks there (x86-only code, as GLM's SSE2 was in 0.3.5-beta.1) shows up before a release.
+  # The release builds and tests the server for arm64 itself (release.yml, linux-server). Here only when started by
+  # hand, for a change that could break there alone (x86-only code, as GLM's SSE2 was in 0.3.5-beta.1).
   linux-arm64:
     name: server (Linux arm64)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 40
     steps:
@@ -186,6 +277,8 @@ jobs:
 
   launcher:
     name: launcher (Windows)
+    needs: scope
+    if: needs.scope.outputs.launcher == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -205,6 +298,8 @@ jobs:
 
   player-client:
     name: player sync client (Windows, no game)
+    needs: scope
+    if: needs.scope.outputs.client == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -212,51 +307,20 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check for native client and script runtime changes
-        id: scope
-        run: |
-          $paths = @(
-            'client/', 'proto/', 'dotnet/', 'third_party/cfxlua/',
-            'server/src/script.rs', 'server/src/prelude.lua', 'server/src/prelude_compat.lua',
-            'server/src/prelude_runtimes.lua', 'server/src/js_api.js', 'server/src/js_host.js',
-            'tools/fetch-opus.ps1', 'tools/fetch-v8.ps1', '.github/workflows/test.yml', '.github/workflows/release.yml'
-          )
-          $event = Get-Content $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-          $base = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { $event.pull_request.base.sha } else { $event.before }
-          if (-not $base) { throw 'Cannot determine the comparison base' }
-          $changed = 'true'
-          if ($base -notmatch '^0+$') {
-            git cat-file -e "$base^{commit}" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              $files = @(git diff --name-only $base HEAD -- @paths)
-              if ($LASTEXITCODE) { throw 'Cannot compare the changes to their base' }
-              $changed = if ($files.Count) { 'true' } else { 'false' }
-            } else {
-              Write-Host 'Comparison base is unavailable; building the client and script runtimes'
-            }
-          }
-          "changed=$changed" >> $env:GITHUB_OUTPUT
 
       - name: Fetch libopus
-        if: steps.scope.outputs.changed == 'true'
         run: ./tools/fetch-opus.ps1
 
       # Match the release build, so the optional scripting runtimes cannot break a release unnoticed.
       - name: Set up the .NET SDK
-        if: steps.scope.outputs.changed == 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
       - name: Fetch V8
-        if: steps.scope.outputs.changed == 'true'
         run: ./tools/fetch-v8.ps1
 
       - name: Build the server C# host
-        if: steps.scope.outputs.changed == 'true'
         run: |
           dotnet build dotnet/CitizenFX.Core.Server -c Release -nologo -v q -o build/server-cs
           if ($LASTEXITCODE) { throw 'The server C# host build failed' }
@@ -265,9 +329,9 @@ jobs:
           }
 
       - name: Compile the client with JavaScript and C# and run portable sync tests
-        if: steps.scope.outputs.changed == 'true'
         env:
           CL: /MP
+          FULL: ${{ needs.scope.outputs.full }}
         run: |
           cmake -S client -B build/client -A x64 -DVIMP_JS=ON -DVIMP_CSHARP=ON
           if ($LASTEXITCODE) { throw 'VI:MP client configure failed' }
@@ -278,7 +342,10 @@ jobs:
           $tests += @('gamehost_camera_adapter_test', 'gamehost_contract_test', 'gamehost_gamepad_test', 'gamehost_ped_test', 'gamehost_presentation_test', 'gamehost_runtime_test', 'gamehost_adapter_test')
           # The host without a game: giving a lock back after a fault; the console, the name table and the tracer.
           $tests += @('host_nativelock_test', 'host_doorlist_test', 'host_selftest')
-          cmake --build build/client --config Release --parallel --target scripts_test host_overlay_test map_preview ui_preview sysperf_test @tests
+          # Outside a release only the script API's tests: most of the others also run on Linux (tools/test-client.sh).
+          $build = @('scripts_test')
+          if ($env:FULL -eq 'true') { $build += @('host_overlay_test', 'map_preview', 'ui_preview', 'sysperf_test') + $tests }
+          cmake --build build/client --config Release --parallel --target @build
           if ($LASTEXITCODE) { throw 'VI:MP tests build failed' }
           # The client's C# assembly is built by vimp's CMake post-build step, as in release.yml.
           if (-not (Test-Path build/client/Release/cs/CitizenFX.Core.Client.dll -PathType Leaf)) {
@@ -287,16 +354,18 @@ jobs:
           if (-not (Test-Path build/client/Release/v8/v8.dll -PathType Leaf)) {
             throw 'The V8 runtime was not staged'
           }
-          foreach ($test in $tests) {
-            & "build/client/Release/${test}.exe"
-            if ($LASTEXITCODE) { throw "$test failed" }
+          if ($env:FULL -eq 'true') {
+            foreach ($test in $tests) {
+              & "build/client/Release/${test}.exe"
+              if ($LASTEXITCODE) { throw "$test failed" }
+            }
+            & "build/client/Release/host_overlay_test.exe" design/screenshots/icon-small.png "$env:RUNNER_TEMP/overlay.png"
+            if ($LASTEXITCODE) { throw 'Overlay test failed' }
+            & ./tools/test_ui_preview.ps1 -Exe "build/client/Release/ui_preview.exe"
+            if ($LASTEXITCODE) { throw 'HUD preview test failed' }
+            python tools/test_map_preview.py "build/client/Release/map_preview.exe"
+            if ($LASTEXITCODE) { throw 'Authored map preview test failed' }
           }
-          & "build/client/Release/host_overlay_test.exe" design/screenshots/icon-small.png "$env:RUNNER_TEMP/overlay.png"
-          if ($LASTEXITCODE) { throw 'Overlay test failed' }
-          & ./tools/test_ui_preview.ps1 -Exe "build/client/Release/ui_preview.exe"
-          if ($LASTEXITCODE) { throw 'HUD preview test failed' }
-          python tools/test_map_preview.py "build/client/Release/map_preview.exe"
-          if ($LASTEXITCODE) { throw 'Authored map preview test failed' }
           & "build/client/Release/scripts_test.exe" --language-test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "build/client/Release/scripts_test.exe" --session-test
@@ -330,9 +399,9 @@ jobs:
           & "build/client/Release/scripts_test.exe" --game-event-test
           if ($LASTEXITCODE) { throw "Client gameEventTriggered test failed" }
 
-      # To try a pull request's client in the game before it is merged. Not a release, and gone after 3 days.
+      # To try a branch's client in the game before it is merged (Run workflow). Not a release, and gone after 3 days.
       - uses: actions/upload-artifact@v4
-        if: steps.scope.outputs.changed == 'true' && github.event_name == 'pull_request'
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: vimp-dll-untested
           path: build/client/Release/vimp.dll
@@ -342,7 +411,7 @@ jobs:
       # A resource's C# that tries to read files, reach the network, start programs... must get nowhere. .NET is copied
       # out of Program Files to where a player has it: a folder of their own.
       - name: Client C# cannot get out of its box
-        if: steps.scope.outputs.changed == 'true'
+        if: needs.scope.outputs.full == 'true'
         run: |
           cmake --build build/client --config Release --target cs_test
           if ($LASTEXITCODE) { throw 'cs_test build failed' }
@@ -354,7 +423,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'cs_test failed' }
 
       - name: Test bounded NUI device-loss diagnostics (no game)
-        if: steps.scope.outputs.changed == 'true'
+        if: needs.scope.outputs.full == 'true'
         run: |
           cmake --build build/client --config Release --parallel --target nui_device_diag_test
           if ($LASTEXITCODE) { throw 'NUI device-loss diagnostic build failed' }
@@ -362,7 +431,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'NUI device-loss diagnostics failed' }
 
       - name: Resource pages in the game's textures (Direct3D 12, no game)
-        if: steps.scope.outputs.changed == 'true'
+        if: needs.scope.outputs.full == 'true'
         run: |
           # dui_test needs Windows' capture, which these machines refuse: it is only built here.
           cmake --build build/client --config Release --parallel --target page_texture_test dui_test
@@ -371,7 +440,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'page_texture_test failed' }
 
       - name: Resource pages in a program that stands in for the game (Direct3D 12, mouse and keys)
-        if: steps.scope.outputs.changed == 'true'
+        if: needs.scope.outputs.full == 'true'
         run: |
           cmake --build build/client --config Release --parallel --target nui_surface_test nui_game_test
           if ($LASTEXITCODE) { throw 'In-game page tests build failed' }

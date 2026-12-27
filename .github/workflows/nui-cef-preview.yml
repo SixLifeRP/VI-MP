@@ -1,29 +1,23 @@
+# Chromium for resource pages, built and tried on Windows without the game. It runs before every beta and stable release
+# (release.yml calls it), and by hand on any branch (Actions > Chromium NUI preview > Run workflow), which also gives a
+# build to try in the game.
 name: Chromium NUI preview
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [develop]
-    paths:
-      - 'experiments/nui-cef/**'
-      - 'tools/nui-integration/**'
-      - 'cli/**'
-      - 'client/**'
-      - 'tools/fetch-opus.ps1'
-      - 'tools/fetch-v8.ps1'
-      - 'tools/fetch-node.ps1'
-      - 'tools/fetch-dotnet.ps1'
-      - 'dotnet/**'
-      - 'testdata/nui-lab/**'
-      - 'Cargo.lock'
-      - '.github/workflows/nui-cef-preview.yml'
+  workflow_call:
+    inputs:
+      release:
+        description: Called by release.yml, only to test; its files stay out of the release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: nui-cef-preview-${{ github.ref }}
-  cancel-in-progress: true
+  group: nui-cef-preview-${{ inputs.release && 'release-' || '' }}${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.release }}
 
 jobs:
   windows-preview:
@@ -54,7 +48,7 @@ jobs:
         run: ./experiments/nui-cef/smoke.ps1 -PreviewDir "$env:RUNNER_TEMP/VI-MP-NUI-CEF-Preview" -Report "$env:RUNNER_TEMP/nui-cef-smoke.json"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && !inputs.release
         with:
           name: nui-cef-smoke-report
           path: ${{ runner.temp }}/nui-cef-smoke.json
@@ -62,6 +56,7 @@ jobs:
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
         with:
           name: VI-MP-NUI-CEF-Preview
           path: ${{ runner.temp }}/VI-MP-NUI-CEF-Preview/
@@ -182,6 +177,7 @@ jobs:
           & "$out/dotnet/dotnet.exe" --list-runtimes
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
         with:
           name: VI-MP-NUI-CEF-Game
           path: |

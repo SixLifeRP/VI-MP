@@ -79,8 +79,11 @@ Runbooks in `.agents/skills/`: `vimp-build-test`, `vimp-add-sync-feature`, `vimp
 2. Make the change with tests where the code has them. `git submodule update --init`, then
    `cargo test --release`. On Linux only `proto`, `server` and `bot` build
    (`cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`); the client and the launcher need Windows.
-   A pull request runs `.github/workflows/test.yml`: those Linux tests, the client's file report test, and the
-   launcher's tests on Windows. Nothing runs the game: say what you tested there, and what you did not.
+   A pull request runs as little as possible (`.github/workflows/test.yml`): on Linux, the server's tests or the
+   client's tests that need no game, whichever it changes. **Nothing builds the client or the launcher for Windows
+   until it is merged:** build them on your PC, or start Actions > Tests > Run workflow on your branch. Every beta and
+   stable runs all the tests before it is published. Nothing runs the game: say what you tested there, and what you
+   did not.
 3. A new feature is on by default and has no on/off switch, not even a "test" one: if the tests in the game show it
    is bad, it is discarded. Only numbers that really tune something (a range, a rate, a limit) are settings, with a
    sensible non-zero default: a `vimp_*` convar for the server (documented in `packaging/server.cfg.example`), a

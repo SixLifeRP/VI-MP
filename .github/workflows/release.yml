@@ -14,7 +14,8 @@
 # the linux-server job). None of their names ends with -windows-x64.zip: the launcher's updater takes that one.
 # Jobs: version; then linux-server (x64, arm64), windows-rust, windows-rust-test and windows-client side by side;
 # windows-nui (Chromium for resource pages) follows windows-rust; windows packs the Windows files once those are done;
-# publish releases everything once windows, windows-rust-test and linux-server are done. The Rust tests run beside the
+# tests and tests-nui run the tests a pull request leaves out (test.yml and nui-cef-preview.yml, whole);
+# publish releases everything once windows, windows-rust-test, linux-server and those tests are done. The Rust tests run beside the
 # packing instead of before it.
 # The macOS app (release-macos.yml) comes after publish and adds its zip to the release, beta or stable: no Mac to build
 # on never holds it back.
@@ -287,6 +288,30 @@ jobs:
           cargo test --release --locked -q
           if ($LASTEXITCODE) { throw 'cargo test failed' }
 
+      - name: Game view and WebRTC browser tests
+        run: |
+          node --test cli/tests/game_view.mjs cli/tests/game_view_rtc.mjs
+          if ($LASTEXITCODE) { throw 'the browser tests failed' }
+
+  # The rest of the tests, whole: a pull request only runs the quick ones. Nothing is published unless they pass.
+  tests:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      release: true
+
+  tests-nui:
+    needs: version
+    if: needs.version.outputs.skip != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nui-cef-preview.yml
+    with:
+      release: true
+
   # vimp.dll and its loader, and the C# API (client and server).
   windows-client:
     needs: version
@@ -478,11 +503,12 @@ jobs:
 
   # The release itself, once required platform builds and tests succeed.
   publish:
-    needs: [version, linux-server, windows, windows-rust-test]
+    needs: [version, linux-server, windows, windows-rust-test, tests, tests-nui]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.skip != 'true' &&
           needs.linux-server.result == 'success' && needs.windows.result == 'success' &&
-          needs.windows-rust-test.result == 'success' }}
+          needs.windows-rust-test.result == 'success' && needs.tests.result == 'success' &&
+          needs.tests-nui.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:

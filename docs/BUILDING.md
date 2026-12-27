@@ -88,16 +88,17 @@ cargo test --release
   client's protocol code against that server, with 30 % of the datagrams lost each way.
 - **The page of `presentCard`'s forms**: `node --test tools/test-joincard-page.mjs` opens `client/joincard.html` in a
   headless Chrome and fills in a card.
-- A pull request runs `.github/workflows/test.yml`: the Linux tests above, `tools/test-client.sh` with the server,
-  and the launcher's tests on Windows
-  (`cargo test -p vimp`, how it finds each layer). The release workflow runs `cargo test` on Windows before it
-  publishes. Nothing runs the game: say in the pull request what you tested there. The same tests run on each push to
-  `develop`, and only those runs save the CI caches (Rust's built dependencies): a pull request
-  reads them from `develop` but never writes its own.
-- For changes to the client or its script runtimes, the Windows CI job builds JavaScript and C# support and runs
-  portable client tests. It checks all changes in a push or pull request and builds the client and `scripts_test`
-  sequentially, since both build the same C# client project after linking. GameHost source-boundary,
-  contract, controller, runtime and presentation checks also run without the game (see [GameHost](GAMEHOST.md)).
+- **What runs by itself** (`.github/workflows/test.yml`):
+  - A pull request runs as little as possible, on Linux only: `cargo test` of the three crates above when it changes
+    the server, the protocol or the bots, and `tools/test-client.sh` when it changes the client. **It does not build
+    the client or the launcher for Windows.** Build them on your PC, or start Actions > Tests > Run workflow on your
+    branch, which runs every test and leaves the built `vimp.dll` to try.
+  - A merge into `develop` runs all the Linux tests, and on Windows the launcher's tests (`cargo test -p vimp`, how it
+    finds each layer) or the client's build with its script API tests (`scripts_test`), when it changes them.
+  - Every beta and stable runs all of them before it is published: `release.yml` calls `test.yml` and
+    `nui-cef-preview.yml` (Chromium) whole. A release with a failing test is not published.
+- Nothing runs the game: say in the pull request what you tested there. Only the runs on `develop`
+  save the CI caches (Rust's built dependencies): a pull request reads them but never writes its own.
 - **A game layer (larp, VODKA, VIctory...) is tested in three places**, one row per build in each: how the launcher
   finds it (`cli/src/runtime.rs`, `finds_each_layout` and `names_each_build`), where the client places its files
   (`client/integrity_test.cpp`) and what the server makes of its report (`server/src/integrity.rs`, `BUILDS`). A
