@@ -68,6 +68,26 @@ static void motionTests() {
     CHECK(readMotion(motionData(surface), surfaceBack) && !(surfaceBack.bits & MB_UNDER) && surfaceBack != dive);
 }
 
+static void coverTests() {
+    CoverSay s;
+    CHECK(!s.step(false, 0.0f, 1000));
+    // 01:59:49 in a real player's log: the task begins at 5.4 m/s, they stand at the wall a second later.
+    CHECK(!s.step(true, 5.4f, 1050) && !s.step(true, 3.0f, 1500) && !s.step(true, 1.9f, 1950));
+    CHECK(!s.step(true, 0.4f, 2000) && !s.step(true, 0.2f, 2050) && s.step(true, 0.0f, 2100));
+    CHECK(s.step(true, 0.5f, 5000) && s.step(true, 0.9f, 5400));  // leans out and fires
+    CHECK(s.step(true, 1.6f, 6000) && s.step(true, 1.6f, 6250) && s.step(true, 0.3f, 6300));  // a step
+    CHECK(s.step(true, 1.6f, 7000) && s.step(true, 1.6f, 7250) && !s.step(true, 1.6f, 7300));  // walks along it
+    CHECK(!s.step(true, 1.5f, 8000) && !s.step(true, 0.1f, 8050) && s.step(true, 0.1f, 8150));  // and stands again
+    CHECK(!s.step(false, 0.1f, 8200) && !s.step(true, 0.1f, 8250) && s.step(true, 0.1f, 8350));
+    CoverTake t;
+    CHECK(!t.again(true) && !t.none);
+    CHECK(t.again(false) && !t.none);
+    CHECK(!t.again(true) && t.again(false) && !t.none);  // took the second time: two tries again
+    CHECK(!t.again(false) && t.none);
+    t.left();
+    CHECK(!t.none && t.again(false));
+}
+
 static void persistentTaskTests() {
     for (uint8_t phase : {1, 2}) {
         uint8_t stance = 4, chute = phase;
@@ -556,26 +576,6 @@ void bailTests() {
 }
 
 // MB_LEAVING goes on when the leave key goes down while we sit, for the game, and off once out or after holdMs.
-void coverTests() {
-    CoverSay s;
-    CHECK(!s.step(false, 0.0f, 1000));
-    // 01:59:49 in a real player's log: the task begins at 5.4 m/s, they stand at the wall a second later.
-    CHECK(!s.step(true, 5.4f, 1050) && !s.step(true, 3.0f, 1500) && !s.step(true, 1.9f, 1950));
-    CHECK(!s.step(true, 0.4f, 2000) && !s.step(true, 0.2f, 2050) && s.step(true, 0.0f, 2100));
-    CHECK(s.step(true, 0.5f, 5000) && s.step(true, 0.9f, 5400));  // leans out and fires
-    CHECK(s.step(true, 1.6f, 6000) && s.step(true, 1.6f, 6250) && s.step(true, 0.3f, 6300));  // a step
-    CHECK(s.step(true, 1.6f, 7000) && s.step(true, 1.6f, 7250) && !s.step(true, 1.6f, 7300));  // walks along it
-    CHECK(!s.step(true, 1.5f, 8000) && !s.step(true, 0.1f, 8050) && s.step(true, 0.1f, 8150));  // and stands again
-    CHECK(!s.step(false, 0.1f, 8200) && !s.step(true, 0.1f, 8250) && s.step(true, 0.1f, 8350));
-    CoverTake t;
-    CHECK(!t.again(true) && !t.none);
-    CHECK(t.again(false) && !t.none);
-    CHECK(!t.again(true) && t.again(false) && !t.none);  // took the second time: two tries again
-    CHECK(!t.again(false) && t.none);
-    t.left();
-    CHECK(!t.none && t.again(false));
-}
-
 void leaveSignalTests() {
     LeaveSignal l;
     CHECK(!l.step(1000, true, false, true));
@@ -702,9 +702,9 @@ int main() {
     chuteOpenTests();
     bailTests();
     leaveSignalTests();
-    coverTests();
     timelineTests();
     motionTests();
+    coverTests();
     persistentTaskTests();
     jumpTests();
     boardTests();
