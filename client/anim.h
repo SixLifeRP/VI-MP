@@ -50,6 +50,45 @@ inline uint8_t motionOf(const MotionIn& s) {
     return static_cast<uint8_t>(s.gait < 0 ? 0 : s.gait > 3 ? 3 : s.gait);
 }
 
+// Our own cover, as MOTION says it. The game's cover task begins while the player still runs to the wall, up to a second away,
+// and goes on while they walk along it. A copy told "in cover" is put at a spot and stays there: so it is told once its player
+// rests at the wall, and walks with them while they walk along it. They sway up to 0.5 m/s as they lean out to fire.
+struct CoverSay {
+    static constexpr float kRest = 0.7f, kWalks = 1.0f;  // m/s
+    static constexpr uint64_t kRestMs = 100, kWalksMs = 300;
+    bool in = false;
+    uint64_t since = 0;
+    bool step(bool task, float speed, uint64_t now) {
+        if (!task) {
+            in = false;
+            since = 0;
+            return false;
+        }
+        if (in ? speed <= kWalks : speed >= kRest) {
+            since = 0;
+            return in;
+        }
+        if (!since) since = now;
+        if (now - since >= (in ? kWalksMs : kRestMs)) in = !in, since = 0;
+        return in;
+    }
+};
+// A copy that its game puts into cover: looked at after kLookMs, put there once more, then left to stand and aim as anybody else
+// until its player leaves cover. What its player hides behind may not be there in this game.
+struct CoverTake {
+    static constexpr uint64_t kLookMs = 400;
+    static constexpr int kTries = 2;
+    int tries = 0;
+    bool none = false;
+    void left() { *this = {}; }
+    // It is in cover, or not. True: put it there again.
+    bool again(bool took) {
+        if (took) return tries = 0, false;
+        none = ++tries >= kTries;
+        return !none;
+    }
+};
+
 // Persistent tasks belong to the materialized ped. Preserve the remote's desired
 // MOTION / ACTIVITY nodes: they tell the next body whether it still needs a task.
 inline void forgetPersistentTasks(uint8_t& stance, uint8_t& chute, uint32_t& scenario) {

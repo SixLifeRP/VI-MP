@@ -394,15 +394,22 @@ void airRead(Ped me, bool& inAir, bool& ragdoll) {
 // Cover. This build has no "in cover" native: IS_PED_GOING_INTO_COVER and IS_PED_AIMING_FROM_COVER are
 // stubs that always answer 0 (game+0x4BD06E0, game+0x4BCFC10). TASK_PUT_PED_DIRECTLY_INTO_COVER, TASK_ENTER_COVER and
 // _TASK_PUT_PED_DIRECTLY_INTO_COVER_FROM_COORDS all build task type 0x19D = 413 (ctor game+0x3AD6610, the type at +0xD0
-// as the jump task's 439, which GET_IS_TASK_ACTIVE reads). A player's own cover seems not to run it: besides those natives only
-// the combat task (341, its subtask made at game+0x57DE9B0) makes one, the task of a player on foot (14) makes none, and in the
-// logs of real players it ran after 0 of 35 presses on foot. What runs instead is not known: "cover:" lines and the task probe on a
-// cover press on foot are there to say so.
-constexpr int kCoverTask = 0x19D;
-bool g_ourCover = false;  // our ped's cover task runs (sent as motion 9)
+// as the jump task's 439, which GET_IS_TASK_ACTIVE reads). Besides those natives only the combat task (341, at game+0x57DE9B0)
+// makes one: never seen for a player's own cover, which the logs of real players say is task 26 (0x1A; made at game+0x34967E0 and
+// game+0x34E3510). It began 8 times in their task probes: 6 of them 0.15 to 0.57 s after a press of the cover button, the other 2
+// in builds that did not log presses. They stood, fired and reloaded with it on, and it ended as they walked off. 413 ran after
+// none of 35 presses. What makes 26 in the exe was not followed back to the player: "motion: ours in cover" is there to check it.
+constexpr int kCoverTask = 0x19D, kOurCoverTask = 0x1A;
+bool g_ourCover = false;  // we are in cover (sent as motion 9)
 bool guardedInCover(Ped p, bool& out) {
     __try {
         out = TASK::GET_IS_TASK_ACTIVE(p, kCoverTask) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedOurCover(Ped p, bool& out) {
+    __try {
+        out = TASK::GET_IS_TASK_ACTIVE(p, kOurCoverTask) || TASK::GET_IS_TASK_ACTIVE(p, kCoverTask);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -487,11 +494,15 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     if (!inVeh) {
         static bool broken = false;
         bool in = false;
-        if (!broken && !guardedInCover(me, in)) {
+        static anim::CoverSay say;
+        if (!broken && !guardedOurCover(me, in)) {
             broken = true;
-            logf("cover: GET_IS_TASK_ACTIVE(413) failed (guarded): cover not sent");
+            in = false;
+            logf("cover: GET_IS_TASK_ACTIVE failed (guarded): cover not sent");
         }
-        if (in != g_ourCover) logf("motion: ours %s", in ? "in cover (task 413)" : "out of cover");
+        const bool task = in;
+        in = say.step(task, entity_view::speed(me), now);
+        if (in != g_ourCover) logf("motion: ours %s", in ? "in cover" : task ? "walks along its cover" : "out of cover");
         g_ourCover = in;
         s.cover = in;
     } else {
@@ -1164,7 +1175,8 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     // ms on, "cover:" says whether it took. While its player stays in cover: no walk order; put into cover again where
     // its player is when 1.5 m off (it moved along the cover), at most once a second. While its player aims or fires from
     // there the copy is up with its weapon out (coverFrame), then in cover again. Out of cover: its tasks cleared.
-    bool inCover = m == anim::M_COVER;
+    if (m != anim::M_COVER) rm.coverTake.left();
+    const bool inCover = m == anim::M_COVER && !rm.coverTake.none;
     if (rm.stance == 9) {
         uint64_t held = now - rm.stanceAt;
         const bool stays = inCover && held < 300000 && pedOrdersOk(rm.ped);
@@ -1175,7 +1187,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
             guardedCoverTask(rm.ped, p.pos);
         }
-        if (rm.coverTook < 0 && !rm.coverPeek && now - rm.coverPutAt >= 400) {
+        if (rm.coverTook < 0 && !rm.coverPeek && now - rm.coverPutAt >= anim::CoverTake::kLookMs) {
             bool in = false;
             guardedInCover(rm.ped, in);
             rm.coverTook = in ? 1 : 0;
@@ -1186,8 +1198,13 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                      in ? "is in cover (TASK_PUT_PED_DIRECTLY_INTO_COVER took)" : "is not in cover 400 ms after TASK_PUT_PED_DIRECTLY_INTO_COVER",
                      lines == 40 ? " (last such line)" : "");
             }
+            if (rm.coverTake.again(in) && pedOrdersOk(rm.ped)) {
+                rm.coverPutAt = now;
+                rm.coverTook = -1;
+                guardedCoverTask(rm.ped, p.pos);
+            }
         }
-        if (inCover && held < 300000) {
+        if (inCover && !rm.coverTake.none && held < 300000) {
             Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             if (std::hypot(c.x - p.pos[0], c.y - p.pos[1]) > 1.5f && now - rm.coverPutAt >= 1000 && pedOrdersOk(rm.ped)) {
                 rm.coverPutAt = now;
@@ -1207,7 +1224,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             bb(id, "cover-end");
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         }
-        clearTo(0, "leaves cover");
+        clearTo(0, rm.coverTake.none ? "is in cover, but there is none for its copy here: it stands" : "leaves cover");
         return false;
     }
     if (inCover && rm.stance == 0) {

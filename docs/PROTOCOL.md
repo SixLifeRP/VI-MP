@@ -148,8 +148,9 @@ A MELEE counts however late it comes out (its copy was down, or in a vehicle), f
 of the fight; its move only within 0.9 s of `t`.
 
 MOTION (animation sync, client/anim.h) is one state, beside the pose flags (which stay as they were): 0 idle,
-1 walk, 2 run, 3 sprint, 4 jump, 5 fall, 6 swim, 7 climb, 8 ragdoll, 9 cover (sent after 0.3.4: the game's
-cover task, 413, runs; this build has no "in cover" native), 10 in a vehicle, 11 dead. Bits: 0 ducking, 1 getting into vehicle `net` (0: one without an id),
+1 walk, 2 run, 3 sprint, 4 jump, 5 fall, 6 swim, 7 climb, 8 ragdoll, 9 cover (sent after 0.3.4: at rest in
+cover, by the game's task 26, or 413 for a script's; this build has no "in cover" native. Up to 0.4.0-beta.3 only 413 was
+read, which a player's own cover never runs, so only bots sent it), 10 in a vehicle, 11 dead. Bits: 0 ducking, 1 getting into vehicle `net` (0: one without an id),
 seat `seat`. A copy walks into that vehicle with the animation when it is near.
 Since 0.2.8 the node ends with `t`, the shared-clock time of the pose it was sent with. A game keeps each MOTION until its timeline reaches `t` and only then lets the stances act on it
 (down, ducking, climbing), so a copy goes down or ducks where its player did, not where it is drawn when the node comes
