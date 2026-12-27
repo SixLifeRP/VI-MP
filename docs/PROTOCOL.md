@@ -264,7 +264,9 @@ blob, takes part; an older client or server ignores the blob and everything stay
 - The server decides whose game drives (simulates and reports) each vehicle: whoever sits at the wheel;
   when the driver gets out, the nearest player within 150 m; when the owner leaves, the nearest, else the
   server keeps it still (owner 0) under the parked vehicle limits below. An older client keeps its own vehicles and is
-  handed none.
+  handed none. One the server keeps goes to a player within 60 m who has been told of it for 2 s (their game makes its copy
+  first). Who sends no pose of one in 2 s loses it and is passed over for 10 s, twice as long each time up to 5 min, unless
+  they push it (PUSH).
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
   4 the last owner sent no pose, 5 its owner left it parked, 6 a player stayed near it while its owner was far (owner proximity; a client that does not know a reason only logs it), 7 a player pushed it (PUSH, below); 0 the state as it is, when the vehicle comes into range). A client that

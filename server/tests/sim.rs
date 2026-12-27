@@ -2428,6 +2428,46 @@ mod handover {
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
     }
 
+    /// A car the server keeps, and B joins right beside it: offered once B's game had the time to make its copy, and again
+    /// when B sent no pose of it (it was never B's again: nothing of B's moved it).
+    #[test]
+    fn a_kept_car_is_offered_when_its_copy_can_be_there_and_again_after_a_silence() {
+        let start = [0.0, 400.0]; // someone far off, or the car goes with the last player
+        let (mut w, mut ids, car) = setup(Conditions::PERFECT, 211, &start);
+        let a = ids[0];
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(1000, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "the server keeps it");
+        let b = w.add("Bea");
+        w.cl[b].hello_vehicles();
+        ids.push(b);
+        let near = [0.0, 400.0, 6.0];
+        w.run(1500, |w| tick(w, &ids, &near, car, 1.0, &[a, b]));
+        let idb = w.id(b);
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "its copy is still being made: {:?}", w.core.log);
+        w.run(2500, |w| tick(w, &ids, &near, car, 1.0, &[a, b]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+        // B's game says nothing of it: the server's again, and not offered at once.
+        w.run(6000, |w| tick(w, &ids, &near, car, 1.0, &[a, b]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "{:?}", w.core.log);
+        // B pushes it: B's game has it, so it is B's although B was passed over.
+        let offers = w.core.log.iter().filter(|l| l.contains("another player is near it")).count();
+        assert_eq!(offers, 1);
+        w.cl[b].send_blob(blob::KIND_PUSH, &blob::push(car));
+        w.run(1000, |w| tick(w, &ids, &near, car, 1.0, &[a, b]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+        // Silent again, twice as long passed over; then offered again, and reported this time.
+        w.run(15_000, |w| tick(w, &ids, &near, car, 1.0, &[a, b]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "{:?}", w.core.log);
+        w.run(12_000, |w| tick(w, &ids, &near, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+        w.run(5000, |w| tick(w, &ids, &near, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "it stays B's");
+    }
+
     #[test]
     fn a_new_owner_that_sends_nothing_for_2_s_loses_the_car() {
         let xs = [0.0, 4.0, 30.0];

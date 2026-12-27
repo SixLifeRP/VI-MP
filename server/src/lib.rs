@@ -123,6 +123,14 @@ pub const VOICE_ACK_MS: u64 = 250;
 /// Vehicles (blob::KIND_OWNER): a player handed a vehicle that sends no pose of it within this long loses it to
 /// the next nearest player who can take it, or to the server (which keeps it still).
 pub const HANDOVER_MS: u64 = 2_000;
+/// Who sent no pose of a vehicle handed to them is passed over this long, twice as long each time it happens again, up
+/// to SKIP_MOST_MS. It lasted until someone else reported it, so a parked car near a player whose game was still making
+/// its copy when they joined stayed one that nothing of theirs moved: 34 times in 9 hours of a public server (2026-12-27).
+pub const SKIP_MS: u64 = 10_000;
+pub const SKIP_MOST_MS: u64 = 5 * 60_000;
+/// A vehicle the server keeps is offered to a player near it once they have been told of it for this long: their game has
+/// to make its copy first (1.2 s as a rule, 3.2 s in one of ten, the same players), and has HANDOVER_MS more to report it.
+pub const KEPT_OFFER_MS: u64 = 2_000;
 /// The farthest (metres) a vehicle is handed to a player when its driver gets out or its owner leaves.
 pub const OWNER_REACH: f32 = 150.0;
 /// The farthest (metres) a player may be from a vehicle to be given one of its seats.
@@ -145,7 +153,8 @@ pub const DEFAULT_VEHICLE_KEEP_MS: u64 = 30 * 60_000;
 pub const MAX_KEPT: usize = 256;
 /// A driverless vehicle (or shared person) whose owner is farther than AREA_LEAVE goes to a
 /// capable player who has stayed within AREA_JOIN of it for AREA_DWELL_MS (the hysteresis keeps it from changing
-/// hands at the edge); a vehicle the server holds (owner 0) goes to the first capable player within AREA_JOIN.
+/// hands at the edge); a vehicle the server holds (owner 0) goes to the first capable player within AREA_JOIN
+/// (KEPT_OFFER_MS).
 /// Checked every AREA_EVERY_MS.
 pub const AREA_JOIN: f32 = 60.0;
 pub const AREA_LEAVE: f32 = 100.0;
@@ -456,6 +465,8 @@ struct Player {
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
     sees: HashSet<u16>,
+    /// The vehicles among them: since when (KEPT_OFFER_MS).
+    saw_at: HashMap<u16, u64>,
     /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
     sees_spare: HashSet<u16>,
     /// Pieces of the blob this player is sending.
@@ -957,8 +968,9 @@ struct Entity {
     handed_at: Option<u64>,
     /// Its last hand-over (PUSH_HOLD_MS).
     last_hand_at: Option<u64>,
-    /// Players it was handed to who sent no pose of it: passed over until someone reports it.
-    skipped: Vec<u16>,
+    /// Players it was handed to who sent no pose of it: until when each is passed over, and how often that was
+    /// (SKIP_MS). Forgotten once someone reports it.
+    skipped: Vec<(u16, u64, u32)>,
     /// Who sits where: seat (-1 the driver) -> (player, since when, said by its VEHICLE node rather than only
     /// asked for).
     seats: BTreeMap<i8, (u16, u64, bool)>,
@@ -980,6 +992,21 @@ struct Entity {
 }
 
 impl Entity {
+    /// `id` was handed it and sent no pose of it.
+    fn skip(&mut self, id: u16, now: u64) {
+        let i = self.skipped.iter().position(|s| s.0 == id).unwrap_or_else(|| {
+            self.skipped.push((id, 0, 0));
+            self.skipped.len() - 1
+        });
+        let s = &mut self.skipped[i];
+        s.1 = now + (SKIP_MS << s.2.min(16)).min(SKIP_MOST_MS);
+        s.2 += 1;
+    }
+
+    fn skips(&self, id: u16, now: u64) -> bool {
+        self.skipped.iter().any(|s| s.0 == id && now < s.1)
+    }
+
     fn new(generation: u64, owner: u16, kind: u8, nodes: BTreeMap<u8, (u16, Vec<u8>)>) -> Entity {
         Entity {
             generation,
@@ -2919,6 +2946,7 @@ impl Core {
                 tx,
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
+                saw_at: HashMap::new(),
                 sees_spare: HashSet::new(),
                 asm: blob::Asm::default(),
                 latent: false,
@@ -4374,6 +4402,7 @@ impl Core {
         self.crime.vehicle_gone(net);
         for p in self.players.values_mut() {
             vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
+            p.saw_at.remove(&net);
             if p.sees.remove(&net) {
                 p.tx.push(Item::Gone { net });
             }
@@ -4735,6 +4764,7 @@ impl Core {
         let bucket = e.bucket;
         if let Some(p) = self.players.get_mut(&to) {
             p.sees.remove(&net);
+            p.saw_at.remove(&net);
             p.queue_vehicle_snapshots(net, e);
         }
         let line = format!("vehicle {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason));
@@ -4968,14 +4998,15 @@ impl Core {
     /// `id` pushes vehicle `net` (KIND_PUSH): it is theirs when no one drives it, it is someone else's (or the
     /// server's), they are within PUSH_REACH of it in its bucket (or the car they drive is about to hit it: `ramming`), it did not change hands in the last PUSH_HOLD_MS and
     /// is not waiting for a new owner's first pose, and (shared traffic or parked cars) they share traffic. Else
-    /// nothing: the pusher's game keeps pushing a copy, as before.
+    /// nothing: the pusher's game keeps pushing a copy, as before. One who sent no pose of it before (`skipped`) has its
+    /// copy by now, or could not push it.
     fn on_push(&mut self, id: u16, net: u16) {
         let now = self.now;
         let Some(e) = self.entities.get(&net) else { return };
         if e.kind != ENTITY_VEHICLE || e.owner == id || e.seats.contains_key(&-1) || e.handed_at.is_some() {
             return;
         }
-        if e.last_hand_at.is_some_and(|t| now.saturating_sub(t) < PUSH_HOLD_MS) || e.skipped.contains(&id) {
+        if e.last_hand_at.is_some_and(|t| now.saturating_sub(t) < PUSH_HOLD_MS) {
             return;
         }
         let Some((_, pose)) = e.pose else { return };
@@ -5015,7 +5046,7 @@ impl Core {
             if e.kind != ENTITY_VEHICLE || e.owner != 0 || e.bucket != p.bucket || e.seats.contains_key(&-1) || !p.sees.contains(&net) {
                 continue;
             }
-            if e.last_hand_at.is_some_and(|t| now.saturating_sub(t) < PUSH_HOLD_MS) || e.skipped.contains(&id) {
+            if e.last_hand_at.is_some_and(|t| now.saturating_sub(t) < PUSH_HOLD_MS) || e.skips(id, now) {
                 continue;
             }
             let Some((_, pose)) = e.pose else { continue };
@@ -5286,7 +5317,10 @@ impl Core {
             let mut best: Option<(f32, u16)> = None;
             for (&id, p) in &self.players {
                 let able = if ped { p.npcs } else { p.vehicles && (!traffic || p.traffic) };
-                if !able || id == e.owner || p.bucket != e.bucket || e.skipped.contains(&id) {
+                if !able || id == e.owner || p.bucket != e.bucket || e.skips(id, now) {
+                    continue;
+                }
+                if e.owner == 0 && !ped && !p.saw_at.get(&net).is_some_and(|&t| now.saturating_sub(t) >= KEPT_OFFER_MS) {
                     continue;
                 }
                 // On reconnect wait for the copy's ENTITY, model and pose before promoting it.
@@ -5334,8 +5368,9 @@ impl Core {
         for net in late {
             let e = self.entities.get_mut(&net).unwrap();
             let (kind, failed) = (e.kind, e.owner);
-            e.skipped.push(failed);
-            let (skip, pos) = (e.skipped.clone(), e.pose.map(|p| p.1.pos));
+            e.skip(failed, now);
+            let skip: Vec<u16> = e.skipped.iter().filter(|s| now < s.1).map(|s| s.0).collect();
+            let pos = e.pose.map(|p| p.1.pos);
             let name = self.who(failed);
             if kind == ENTITY_PED {
                 self.log.push(format!("npc {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
@@ -5549,6 +5584,9 @@ impl Core {
                     if e.kind == ENTITY_PLAYER && net != id {
                         scope_in.push(net);
                     }
+                    if e.kind == ENTITY_VEHICLE {
+                        p.saw_at.insert(net, now);
+                    }
                     if p.scripts {
                         self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                     }
@@ -5587,6 +5625,7 @@ impl Core {
             gone.sort_unstable();
             for net in gone {
                 p.tx.push(Item::Gone { net });
+                p.saw_at.remove(&net);
                 vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
                 self.rate_next.remove(&(id, net));
                 p.prio.forget(net);
