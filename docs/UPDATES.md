@@ -142,6 +142,12 @@ installer, and updates stay small:
 - `auto_update=off` downloads nothing, Chromium included, and neither does `vimp play` by itself: the window does.
 - Every release must carry the Chromium zip, also when its version did not change: new players get it from there.
 
+The Mac launcher does the same with `VI-MP-chromium-<version>-macos-arm64.zip` (about 155 MB, 350 MB on disk;
+`launcher/macos/Chromium.swift`). There `chromium.txt` is inside the app, the files go to
+`~/Library/Application Support/VI-MP/Chromium/<version>/`, and Play waits for them, because the Mac has no WebView2 to
+use meanwhile. A cut download goes on from where it stopped while the launcher is open; a closed launcher starts over.
+`release-macos.yml` adds that zip to every release.
+
 To test it without GitHub, set `VIMP_CHROMIUM_URL` to a `file:///` address together with `VIMP_UPDATE_URL`. The ignored
 test `chromium_live` installs it into a copy of a packed folder.
 

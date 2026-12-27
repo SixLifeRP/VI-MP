@@ -15,21 +15,37 @@ game (Wine) ◀──────────── page protocol, local socket 
 | File | What it is |
 | --- | --- |
 | `win/vimp-nui-mac.c` | The half inside Wine, started by the game in place of `vimp.exe nui`. It tells the native half the game's port, where the game's client area is, whether the game is in front, and passes on the keys and the mouse the game hands to pages. Other jobs (`servers`, `play`, `stream-fetch`) go to the real `vimp.exe`. |
-| `host/Host.swift` | The native half: one WKWebView per resource in a see-through window over the game that lets the mouse through. Speaks VI:MP's page protocol with the game. |
-| `host/page.js` | Put into every page: `GetParentResourceName`, callbacks through `fetch`/`XMLHttpRequest`, errors to the client log, and the keyboard and mouse input. |
-| `build.sh` | Builds both into `build/`. Uses Homebrew's mingw-w64 and Apple's command line tools, which the Mac setup already needs. |
+| `host/Host.swift` | The native half: a see-through window over the game that lets the mouse through, with one page per resource. Speaks VI:MP's page protocol with the game. |
+| `host/Page.swift`, `host/VimpCef.mm` | A page in Chromium (CEF), and what the game's keys and mouse do in it. |
+| `host/helper.mm` | Chromium's other processes (renderer, GPU, network). |
+| `host/page.js` | Put into every page: `GetParentResourceName`, callbacks through `fetch`/`XMLHttpRequest`, errors to the client log. |
+| `fetch-cef.sh` | Downloads the official CEF build, pinned by version and SHA-256 (141 MB). The version is the one of Windows (`experiments/nui-cef/cef-pinned.cmake`): move both together. |
+| `build.sh`, `build-host.sh` | Build both halves and the Chromium framework into `build/`. They download nothing. |
+
+Chromium is the only engine: there is no WebKit to fall back to.
 
 ## Build and package
 
 ```sh
+sh launcher/macos/nui/fetch-cef.sh            # once
 sh launcher/macos/nui/build.sh /path/to/staging/nui
 ```
 
-Apple's Swift toolchain and an already-installed `x86_64-w64-mingw32-gcc` are required. The script
-downloads and installs nothing. Place the three output files together in `Contents/Resources/nui/`:
-`vimp-nui-host` (native arm64), `vimp-nui-mac.exe` (Wine x64), and `page.js`.
-The helper is built with a macOS 13 deployment target; the Safari inspector requires 13.3. That deployment
-target does not change VODKA's or the game's own macOS requirements.
+Needs Apple's command line tools and an already installed `x86_64-w64-mingw32-gcc`. The host is for Apple silicon and
+macOS 13. What comes out:
+
+| Output | Where it goes |
+| --- | --- |
+| `vimp-nui-host.app` | Inside VI:MP.app, `Contents/Resources/nui/`. It carries no Chromium. |
+| `vimp-nui-mac.exe` | The same folder. |
+| `Chromium Embedded Framework.framework` | 350 MB, so not in the app: `tools/package-macos-launcher.sh` puts it in `VI-MP-chromium-<version>-macos-arm64.zip` and writes the zip's name, size and SHA-256 into `nui/chromium.txt`. |
+| `cef-version.txt` | For the packager. |
+
+The launcher downloads that zip from its own version's release the first time it opens (`../Chromium.swift`) and keeps
+it in `~/Library/Application Support/VI-MP/Chromium/<version>/`. Another VI:MP with the same Chromium downloads nothing.
+**A build whose version has no release with that zip cannot download it**: unpack the zip into that folder by hand.
+
+The host gets the framework's folder in `VIMP_NUI_CHROMIUM` and does not start without it.
 
 VI:MP.app starts the packaged host itself, verifies the loopback readiness line and keeps its standard
 input open until the game exits. It launches the Wine game with the matching session token and helper.
@@ -63,6 +79,13 @@ from the shell:
   The picture section of that mode stays empty: the pages are in the host's window, not in the game's
   frame. Recording only the game framebuffer omits these pages. The per-session marker keeps
   `vimp.asi` from trying the `Present` hook for them.
+- **The picture.** Chromium cannot make a window of its own see-through, so each page is drawn off-screen. Its picture
+  arrives as an IOSurface, is copied on the GPU into one of ours, and a layer shows it. The screen's refresh asks for
+  every picture: Chromium's own timer gave 27 to 43 a second when asked for 60. A dropdown list is drawn over the page
+  by the host.
+- **Keys and mouse.** Mouse and wheel are CEF's events. Keys go through the DevTools protocol, which also carries the
+  editing command (move by word, copy, paste) that AppKit would give Chromium on a Mac. When the game gives the in-game
+  mode up, the window takes the keyboard and the mouse itself and passes them on the same way.
 - **Addresses.** A page is `nui://<resource>/<file>`, served from what the game sent.
   `https://cfx-nui-<resource>/…` is turned into that. `https://<resource>/<name>` is a callback.
 
@@ -77,28 +100,44 @@ Those upstream runs do not validate this packaged launch path. Not checked: with
 opaque part of a page (see `VIMP_NUI_MAC_UNDER_ARROW`); more than one monitor; `VIMP_NUI_MAC_INGAME=0`;
 sound and video in a page.
 
+## Measured, 27 December 2026
+
+GitHub's `macos-26` runner (virtual M1, 60 Hz, 1200x675 at 1x), without Wine and without the game, against the WebKit
+host that this one replaced. Processor and memory add up every process of the engine.
+
+| | WebKit | Chromium |
+|---|---|---|
+| Frames a second, HUD / heavy canvas | 60 / 59-60 | 59-60 / 59-60 |
+| Processor, HUD / heavy canvas | 5-9 % / 31-49 % | 21-31 % / 38-52 % |
+| Memory, one page | 62-98 MB | 265-304 MB |
+| Memory, three pages | 107-149 MB | 379-410 MB |
+| Copy and paste, choosing in a `<select>` | no | yes |
+| Page events are trusted (`isTrusted`) | mouse only, in part | yes |
+| H.264, HEVC, AAC | yes | no (official CEF build) |
+
+The first page after a cold start had one stall of 0.7 seconds.
+
 ## Limits
 
-- Page storage (`localStorage`) lasts for one session: the host writes nothing outside this folder.
-- Keyboard input is given to the page as key events and text. There is no input method (IME), and
-  shortcuts that WebKit handles itself (copy, paste) are not there.
-- The mouse wheel and the right and middle buttons arrive as page events, not as real WebKit input.
+- Not tried in the game, under Wine, on a Retina screen or on a real Mac yet.
+- Page storage (`localStorage`) lasts for one session.
+- No input method (IME) and no HTML drag and drop.
+- No H.264, HEVC or AAC: they need a CEF build with proprietary codecs. WebM, Opus, Ogg and MP3 play.
 - VI:MP's own interface (chat, player list, name tags) is not part of this: it is drawn by
-  `vimp.asi` with Direct2D, which is a separate problem under Wine.
-
-An experiment that draws the pages with Chromium instead is in [`cef/`](cef/README.md); the app does not use it.
+  `vimp.dll` with Direct2D, which is a separate problem under Wine.
 
 ## Test without the game
 
 ```sh
-sh launcher/macos/nui/test.sh
+sh launcher/macos/nui/test.sh <output of build.sh>
+python3 launcher/macos/nui/tests/host_page.py <folder for results> <output of build.sh>
 ```
 
-The synthetic local checks use the actual native host and two resource pages. They require a macOS
-WindowServer, Python 3, and Swift, but not Wine, MinGW, a game, or screen-capture permission. The test
-viewport stays hidden; it checks transparent WebKit content, not composition over a real game window.
-The WAV test decodes a fixture in an OfflineAudioContext without playing audio. No video or game
-captures are made.
+The first uses the actual native host and two resource pages, hidden. It needs a macOS WindowServer, Python 3 and Swift,
+but not Wine, MinGW, a game, or screen-capture permission. The WAV test decodes a fixture without playing audio.
+
+The second shows a page for about two minutes and tries its input, in both modes, and what it costs. It moves the real
+mouse, so it needs the Accessibility permission and a Mac nobody is using.
 
 `host/Host.swift` can be driven by a script that plays the game and the Wine half: it prints `PORT <n>`,
 takes `H <token> <game port> <hwnd> <pid> <surface>` on that port, and then lines `G` (place), `S`

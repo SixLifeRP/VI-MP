@@ -18,6 +18,8 @@ the VI:MP resource bridge. The **game helper** has that bridge, keeps the same F
 releases use: the launcher downloads Chromium once ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)) and the
 client shows pages with it from the next game start. There is no setting. While Chromium is missing, incomplete or
 not the version VI:MP's DLLs were built for, the pages use WebView2.
+The Mac has its own page host, with the same CEF version and no other engine:
+[launcher/macos/nui](../launcher/macos/nui/README.md). A new CEF version goes into both pins.
 The live game view (WebGL/WebRTC) works in both: WebView2 shares a buffer with the page, CEF answers a request
 to the page's own origin.
 

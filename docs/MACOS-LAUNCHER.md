@@ -21,8 +21,10 @@ The Mac launcher shares the server browser and artwork with Windows. The optiona
 button starts a separately installed macOS VODKA checkout through its normal `macos/run.sh`
 entry point. The Windows VI:MP plugin runs under Wine; there is no native Mac game binary in the launcher.
 Intel gets the server browser only. Resource pages (NUI) are drawn by the helpers in
-`launcher/macos/nui`: a native page window over the game and a small Win64 program that the
-plugin starts in place of its own page process. See that folder's README.
+`launcher/macos/nui`: a native page window over the game, with Chromium (CEF) as on Windows, and a small Win64 program that the
+plugin starts in place of its own page process. See that folder's README. The launcher downloads Chromium once, when it
+first opens (about 155 MB); Play waits for it, since there is no other engine
+([UPDATES.md](UPDATES.md#chromium-for-resource-pages)).
 
 Use a working Apple Silicon VODKA cross-architecture setup and your existing copy of
 GTA VI 1.0.2.1. On first Play, select the VODKA checkout and game directory if they are
@@ -109,14 +111,16 @@ The default build is a native, browse-only preview on a Mac with Xcode:
 
     bash tools/package-macos-launcher.sh dist
 
-With `x86_64-w64-mingw32-gcc` already installed, the package builds the helpers of
-`launcher/macos/nui` and can start the game. Nothing is downloaded. Without that compiler the
-package is the server browser only. A helper set built elsewhere can be supplied instead:
+For a package that can start the game, install `x86_64-w64-mingw32-gcc` and get the CEF SDK once with
+`sh launcher/macos/nui/fetch-cef.sh` (141 MB, checked). The package then builds the helpers of
+`launcher/macos/nui` and, beside the app's zip, `VI-MP-chromium-<version>-macos-arm64.zip`. Without either the
+package is the server browser only. The app downloads Chromium from its own version's release: for a version that is not
+released, unpack that zip into `~/Library/Application Support/VI-MP/Chromium/<version>/` by hand. A helper set built elsewhere can be supplied instead:
 
     VIMP_MACOS_WITH_NUI=1 VIMP_MACOS_NUI_DIRECTORY=/path/to/compatible-helpers \
       bash tools/package-macos-launcher.sh dist
 
-It must contain `vimp-nui-host` (native arm64), `vimp-nui-mac.exe` (Win64) and `page.js`.
+It must be a complete output of `launcher/macos/nui/build.sh`, already signed.
 Only supply binaries from a provider you trust. The build rejects a missing, incomplete or
 wrong-architecture set before producing a preview. The launcher does not bundle the game or VODKA.
 On a Play-enabled Apple silicon build, an official compatible VI:MP client can be downloaded from
@@ -131,6 +135,7 @@ by the script. The default ZIP is a **development preview**, not notarized.
 | Build input | Behavior |
 | --- | --- |
 | `VIMP_MACOS_NUI_DIRECTORY` | Use manually supplied, compatible helper files from this local folder; never fetched automatically. |
+| `VIMP_MACOS_CEF_SDK` | The folder of `fetch-cef.sh`, when it is not `launcher/macos/nui/build/cef-sdk`. |
 | `VIMP_MACOS_WITH_NUI=1` / `0` | Require the supplied helpers or explicitly build the browser without them. `auto` (default) bundles them when the folder is supplied or when they can be built here. |
 | `VIMP_MACOS_DMG=1` | Also stage a read-only DMG and verify its container checksum. The DMG is not notarized. |
 | `SOURCE_DATE_EPOCH` | Fix ZIP member timestamps. Defaults to the commit time. |
@@ -138,7 +143,7 @@ by the script. The default ZIP is a **development preview**, not notarized.
 | `VIMP_MACOS_PLAY_ZIP`, `VIMP_MACOS_PLAY_VERSION`, `VIMP_MACOS_PLAY_SHA256SUMS` | Explicitly bundle a verified, local Windows client from a pinned release. |
 
 The NUI helpers, when bundled, live in `Contents/Resources/nui`: a signed Apple silicon
-`vimp-nui-host`, a Win64 `vimp-nui-mac.exe`, and `page.js`. The optional bundled Windows
+`vimp-nui-host.app`, a Win64 `vimp-nui-mac.exe`, and `chromium.txt`, which names the Chromium to download. The optional bundled Windows
 client's exact version is recorded in the bundle metadata; the artifact filename uses the launcher
 version, which can differ from the bundled client's. The launcher binary itself is universal.
 An absent helper means this package does not exercise the native NUI path.
@@ -188,7 +193,7 @@ One Apple M5 Pro on macOS 27.0.1, VODKA `mathiash98/vodka-macos` (branch `crossa
 with MetalSharp Wine, client 0.3.5-beta.9 against a loopback server:
 
 - Resource pages are drawn over the game and take the mouse and the keyboard (the Derby HUD and a
-  test page with a text box).
+  test page with a text box). That was with WebKit; with Chromium it has not been tried in the game yet.
 - VI:MP's own chat and status bar are not drawn: under Wine the plugin logs
   `overlay: no Direct2D DC target`. Later clients paint them without Direct2D (`paintSoft` in `client/host/overlay.cpp`);
   not tried under VODKA yet.

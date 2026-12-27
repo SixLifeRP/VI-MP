@@ -38,7 +38,8 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   imported automatically because they do not identify which server wrote them. `old\` holds the files of a second
   layer that lost to newer ones when VI:MP moved them here from the `mods` folders (`cli/src/clientdata.rs`).
 - **`nui-cef\` beside `vimp.exe`**: Chromium for resource pages, downloaded once from this version's GitHub release and
-  checked against the SHA-256 that came with the version ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)).
+  checked against the SHA-256 that came with the version ([UPDATES.md](UPDATES.md#chromium-for-resource-pages)). On a
+  Mac it is in `~/Library/Application Support/VI-MP/Chromium/`, with the same check (`launcher/macos/Chromium.swift`).
 - **`%LOCALAPPDATA%\ViMP\`**: `webview\`, `webview-ingame\`, `nui\` (WebView2's own data for the window, its page in the game and the
   resource pages) and
   `nui-cef\` (Chromium's), and
@@ -290,7 +291,8 @@ have no player to ask and are refused. Chromium does the check (its Local Networ
 and `ASK_LOCAL_NETWORK` in `cli/src/nui.rs` turns on), so a WebView2 too old to have it does not ask. WebView2 158 holds the
 request and never asks: nothing gets out, and the page waits until the player's WebView2 updates itself (159 asks). The switch is not
 documented by Microsoft: `cli/tests/nui_network.rs` fails if a new WebView2 stops asking.
-In CEF nobody is asked: `cef_host.cpp` refuses every permission prompt, this one included; it has no test of its own yet. On a server that is itself on
+In CEF nobody is asked: `cef_host.cpp` refuses every permission prompt, this one included; it has no test of its own yet. The Mac's page host (`launcher/macos/nui`) has no prompt either, so there too
+they are refused; not tested. On a server that is itself on
 the player's PC or network nobody is asked in WebView2, as its pages fetch from it. A DUI may not open such an address either, but
 one sent to a site whose name leads there, or that is redirected there, still sends that one request.
 
