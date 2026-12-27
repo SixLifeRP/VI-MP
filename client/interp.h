@@ -351,6 +351,23 @@ inline float wakeFraction(float gap, float speed, uint64_t frameMs, bool bike = 
     return std::min(1.0f, (travel + std::min(0.35f * dt, 0.01f)) / gap);
 }
 
+// The game moves its world by at most some 0.06 s a frame, however long the frame took. Below 16 frames a second a copy
+// driven by its velocity so covers less ground than its driver, frame after frame: at 6 to 9 frames a second and 25 m/s it
+// was 7 to 11 m behind for 5 s, 17 at most (a real player's log, 2026-12-27). The seconds the game left out of this frame:
+// its own step (GET_FRAME_TIME) against the time that went by. None at a usual rate, nor after a stop of the whole game.
+inline float leftOut(uint64_t frameMs, float gameStep) {
+    if (frameMs < 55 || frameMs > 600 || !(gameStep > 0.0f)) return 0.0f;
+    const float left = static_cast<float>(frameMs) * 0.001f - gameStep;
+    return left > 0.004f ? left : 0.0f;
+}
+
+// The part of its gap to its pose a copy at `speed` is moved in this frame for that time. Its velocity does the rest, so it
+// never goes past its pose.
+inline float leftOutPart(float gap, float speed, float left) {
+    if (!(gap > 0.05f) || !(left > 0.0f) || !(speed > 2.0f)) return 0.0f;
+    return std::min(1.0f, speed * left / gap);
+}
+
 // Estimate the copy's yaw rate from successive readbacks, excluding rotation writes.
 // Zero means it already follows the bend. No value leaves the usual correction in charge.
 inline std::optional<float> turnImpulse(float yaw, float previous, float heading, float rate,
