@@ -306,9 +306,14 @@ extension Page {
 
 // MARK: - the host
 
+struct Picture: Equatable {
+    var x = 0, y = 0, w = 0, h = 0
+}
+
 struct Place: Equatable {
     var visible = false, front = false
     var x = 0, y = 0, w = 0, h = 0, screenW = 0, screenH = 0
+    var picture = Picture()  // the game's picture inside x, y, w, h: WinMac leaves black bars around it
 }
 
 struct InputEvent {
@@ -348,7 +353,8 @@ final class Host: NSObject {
     var highSurrogate: UInt16?
 
     let panel: PagePanel
-    let stack = Layer()
+    let area = NSView()   // the game's client area: a click on a black bar stays with the page that has the mouse
+    let stack = Layer()   // the game's picture in it, where the pages are
 
     init(token: String, pageScript: String) {
         self.token = token
@@ -366,9 +372,9 @@ final class Host: NSObject {
         panel.level = NSWindow.Level(rawValue: 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.title = "VI:MP pages"
-        stack.frame = panel.contentLayoutRect
-        stack.autoresizingMask = [.width, .height]
-        panel.contentView = stack
+        panel.contentView = area
+        stack.frame = area.bounds
+        area.addSubview(stack)
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(frontChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         frontChanged()
@@ -629,7 +635,7 @@ final class Host: NSObject {
     func placed(_ p: Place) {
         if p == place { return }
         if p.w != place.w || p.h != place.h || p.screenW != place.screenW || p.screenH != place.screenH {
-            say("the game's client area: \(p.w)x\(p.h) at \(p.x),\(p.y) of Wine's \(p.screenW)x\(p.screenH) screen")
+            say("the game's client area: \(p.w)x\(p.h) at \(p.x),\(p.y) of Wine's \(p.screenW)x\(p.screenH) screen; its picture: \(p.picture.w)x\(p.picture.h) at \(p.picture.x),\(p.picture.y)")
         }
         place = p
         refresh()
@@ -644,6 +650,12 @@ final class Host: NSObject {
         let k = main.frame.width / CGFloat(place.screenW)
         let w = CGFloat(place.w) * k, h = CGFloat(place.h) * k
         return NSRect(x: main.frame.minX + CGFloat(place.x) * k, y: main.frame.minY + CGFloat(place.screenH - place.y - place.h) * k, width: w, height: h)
+    }
+
+    /// Where the picture is in a page window of that size. AppKit counts from the bottom.
+    func pictureFrame(in size: NSSize) -> NSRect {
+        let k = size.width / CGFloat(place.w), p = place.picture
+        return NSRect(x: CGFloat(p.x) * k, y: size.height - CGFloat(p.y + p.h) * k, width: CGFloat(p.w) * k, height: CGFloat(p.h) * k)
     }
 
     /// The window level the game's own window is on (0 for a normal window, more when it fills the screen).
@@ -707,6 +719,8 @@ final class Host: NSObject {
             let level = NSWindow.Level(rawValue: wanted)
             if panel.level != level { panel.level = level }
             if panel.frame != rect { panel.setFrame(rect, display: true) }
+            let picture = pictureFrame(in: rect.size)
+            if stack.frame != picture { stack.frame = picture }
             let wasShown = panel.isVisible && shownWhy == ""
             if let under = under {
                 panel.order(.below, relativeTo: under)
@@ -739,7 +753,10 @@ final class Host: NSObject {
             switch head {
             case "G":
                 let n = p.dropFirst().compactMap { Int($0) }
-                if n.count == 8 { placed(Place(visible: n[0] != 0, front: n[1] != 0, x: n[2], y: n[3], w: n[4], h: n[5], screenW: n[6], screenH: n[7])) }
+                if n.count == 12 {
+                    placed(Place(visible: n[0] != 0, front: n[1] != 0, x: n[2], y: n[3], w: n[4], h: n[5], screenW: n[6], screenH: n[7],
+                                 picture: Picture(x: n[8], y: n[9], w: n[10], h: n[11])))
+                }
             case "S":
                 // The game's in-game mode: it keeps the front and hands the page's keys and mouse to us.
                 guard p.count == 7 else { continue }
@@ -764,7 +781,7 @@ final class Host: NSObject {
 
     func input(_ events: [InputEvent]) {
         guard ingame, tookFront == nil, let page = focused, page.ready, place.w > 0 else { return }
-        let k = panel.frame.width / CGFloat(place.w)  // the game's pixels to the page's
+        let k = panel.frame.width / CGFloat(place.w)  // the game's pixels to the page's; x and y count from the picture's corner
         for (i, e) in events.enumerated() {
             let mods = e.mods & 0x0F, buttons = (e.mods >> 8) & 0x1F
             let x = (CGFloat(e.x) * k * 100).rounded() / 100, y = (CGFloat(e.y) * k * 100).rounded() / 100
@@ -821,6 +838,7 @@ final class Host: NSObject {
         let state: [String: Any] = [
             "session": session != nil, "ingame": ingame, "hidden": shownWhy, "visible": panel.isVisible,
             "frame": [panel.frame.minX, panel.frame.minY, panel.frame.width, panel.frame.height], "level": panel.level.rawValue,
+            "picture": [stack.frame.minX, stack.frame.minY, stack.frame.width, stack.frame.height],
             "place": [place.visible ? 1 : 0, place.front ? 1 : 0, place.x, place.y, place.w, place.h, place.screenW, place.screenH],
             "pages": pages.values.map { ["name": $0.name, "ready": $0.ready, "z": $0.layer.z] as [String: Any] }.sorted { ($0["name"] as! String) < ($1["name"] as! String) },
             "personal": personal.keys.sorted(), "focus": ["res": focus.res, "kb": focus.kb, "cursor": focus.cursor, "keep": focus.keep] as [String: Any],

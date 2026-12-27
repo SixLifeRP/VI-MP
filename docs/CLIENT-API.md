@@ -857,7 +857,7 @@ Client Lua can draw text, rectangles and slanted plates over the game (the `voic
 | `MeasureVimpText(text, size, font)` | Same text, size and font as above | Width in design pixels |
 | `DrawVimpRect(x, y, width, height, colour, alpha)` | Top-left position, dimensions, RGB, opacity | — |
 | `DrawVimpPlate(x, y, width, height, colour, alpha)` | Top-left position, dimensions including the slanted right end, RGB, opacity | — |
-| `GetVimpDrawSize()` | none | Width and height of the game window in design pixels |
+| `GetVimpDrawSize()` | none | Width and height of the game's picture in design pixels: the game window, without the black bars WinMac can leave on a Mac |
 
 Coordinates and dimensions are 1080p design pixels from the top left; the core applies the current `ui_scale`
 and window height. Positions may be -8192 to 8192; dimensions 0 to 8192; text size 6 to 200. Colour is an
@@ -971,7 +971,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 | `SetNuiFocusKeepInput(keep)` | `keep: boolean` | — | Cursor-only (`SetNuiFocus(false, true)`) keeps full raw game keyboard movement; keyboard focus keeps `RegisterKeyMapping` and voice PTT active. |
 | `IsNuiFocused()` | — | `boolean` | True if any NUI page holds focus. |
 | `IsNuiFocusKeepingInput()` | — | `boolean` | True if keep-input is active. |
-| `GetNuiCursorPosition()` | — | `x: int, y: int` (**px**) | Cursor position in game client-area pixels. |
+| `GetNuiCursorPosition()` | — | `x: int, y: int` (**px**) | Cursor position in pixels of the game's picture: its client area, without the black bars WinMac can leave on a Mac. |
 | `SetCursorLocation(x, y)` | `x, y: number` (**normalized `0.0..1.0`**) | `boolean` | Moves cursor while game or NUI is foreground. |
 
 ### Pages in the world (DUI)

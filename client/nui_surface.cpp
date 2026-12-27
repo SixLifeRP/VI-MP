@@ -32,6 +32,7 @@
 #include "mouseblock.h"
 #include "nui_frame.h"
 #include "page_texture.h"
+#include "picture.h"
 #include "syscursor.h"
 
 #include <climits>
@@ -85,10 +86,10 @@ PageCursor g_pageCursor, g_parkedCursor;  // the shown source's, and the other's
 WindowMotion g_windowMotion;
 bool g_resuming = false;
 std::atomic<bool> g_useWindowMotion{false};
-Cursor g_cur;  // in real pixels of the game's client area (what the page and the picture are sized in)
-struct Logical {
-    int w = 0, h = 0;  // the game's client area in its own pixels (its mouse messages'); 0: not known yet
-} g_logical;
+// The pages cover the game's picture: the whole client area, but for WinMac's black bars (picture.h).
+Cursor g_cur;  // in real pixels of the picture (what the page is sized in)
+POINT g_corner{0, 0};  // where the picture starts in the client area, in real pixels
+VimpPicture g_logical{0, 0, 0, 0};  // the picture in the game's own pixels (its mouse messages'); 0: not known yet
 float g_monitorScale = 1.0f;  // the display scaling of the monitor the game is on
 StepSource g_steps;
 // Aggregate diagnostics only. No positions, buttons or keys are logged.
@@ -185,6 +186,12 @@ POINT clientPoint(const MSG& m, HWND game) {
     if (m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL) ScreenToClient(game, &p);  // these are in screen pixels
     else if (m.hwnd && m.hwnd != game) MapWindowPoints(m.hwnd, game, &p, 1);
     return p;
+}
+
+// The same point on the page. Under the lock (g_logical, g_cur).
+POINT pagePoint(const MSG& m, HWND game) {
+    const POINT p = clientPoint(m, game);
+    return scalePoint(POINT{p.x - g_logical.x, p.y - g_logical.y}, g_logical.w, g_logical.h, g_cur.w, g_cur.h);
 }
 
 void onRawInput(MSG& m, const Focus& f) {
@@ -411,7 +418,7 @@ void onMessage(MSG& m) {
     {
         Locked l;
         if (visibleClick && g_cursorMode.load(std::memory_order_relaxed) == 0) {
-            const POINT p = scalePoint(clientPoint(m, game), g_logical.w, g_logical.h, g_cur.w, g_cur.h);
+            const POINT p = pagePoint(m, game);
             g_mode.observePointer(g_cur, p.x, p.y);
             if (!g_mode.update(g_cur, 0, true, false)) {
                 g_relative.store(false, std::memory_order_relaxed);
@@ -420,7 +427,7 @@ void onMessage(MSG& m) {
         }
         if (m.message == WM_MOUSEMOVE || !g_relative.load(std::memory_order_relaxed)) {
             // The message's pixels are the game window's own: carried to real ones (Windows' display scaling).
-            const POINT p = scalePoint(clientPoint(m, game), g_logical.w, g_logical.h, g_cur.w, g_cur.h);
+            const POINT p = pagePoint(m, game);
             g_cur.absolute(p.x, p.y);
             if (m.message == WM_MOUSEMOVE)
                 windowMoved = g_windowMotion.move(g_cur, p.x, p.y,
@@ -463,8 +470,8 @@ void syncSystemCursor(const MSG& m) {
         int x, y;
         {
             Locked l;
-            x = g_cur.x;
-            y = g_cur.y;
+            x = g_corner.x + g_cur.x;
+            y = g_corner.y + g_cur.y;
         }
         syscursor::sync(want, game, x, y);
     } else if (want && m.message == WM_MOUSEMOVE) {
@@ -918,6 +925,8 @@ DWORD WINAPI surfaceMain(void*) {
         g_want.store(want, std::memory_order_relaxed);
         POINT pos{0, 0};
         if (gameThere) {
+            const VimpPicture picture = vimp_picture(cr.right, cr.bottom);
+            pos = POINT{picture.x, picture.y};
             ClientToScreen(game, &pos);
             // The same area in the game window's own pixels, those of its mouse messages.
             RECT lr{};
@@ -927,9 +936,9 @@ DWORD WINAPI surfaceMain(void*) {
                 haveLogical = GetClientRect(game, &lr) != 0;
             }
             Locked l;
-            g_cur.size(cr.right - cr.left, cr.bottom - cr.top);
-            g_logical.w = haveLogical ? lr.right - lr.left : 0;
-            g_logical.h = haveLogical ? lr.bottom - lr.top : 0;
+            g_cur.size(picture.w, picture.h);
+            g_corner = POINT{picture.x, picture.y};
+            g_logical = haveLogical ? vimp_picture(lr.right, lr.bottom) : VimpPicture{0, 0, 0, 0};
             g_monitorScale = monitorScale(game);
         }
         // The page's cursor: Windows' own when the game shows it, else ours, moved by the raw mouse.
@@ -969,6 +978,8 @@ DWORD WINAPI surfaceMain(void*) {
             const bool previous = g_relative.load(std::memory_order_relaxed);
             {
                 Locked l;
+                pt.x -= g_corner.x;
+                pt.y -= g_corner.y;
                 if (havePoint) g_mode.observePointer(g_cur, pt.x, pt.y);
                 rel = g_mode.update(g_cur, g_cursorMode.load(std::memory_order_relaxed), osShown, !wasCursor && !g_resuming);
                 if (!rel && havePoint && (previous || !wasActive)) g_cur.absolute(pt.x, pt.y);
@@ -1357,7 +1368,7 @@ bool placeCursor(float fx, float fy) {
         g_cur.relative = false;
         g_cur.place(fx, fy);
         g_cur.relative = rel;
-        p = POINT{g_cur.x, g_cur.y};
+        p = POINT{g_corner.x + g_cur.x, g_corner.y + g_cur.y};
     }
     if (!g_relative.load(std::memory_order_relaxed) && game) {
         DpiScope real(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);  // p is in real pixels, like g_cur

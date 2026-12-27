@@ -101,6 +101,7 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 #include "jitter.h"
 #include "standin.h"
 #include "gamewindow.h"
+#include "picture.h"
 #include "ui_kit.h"
 #include "perfdraw.h"
 #include "concore.h"

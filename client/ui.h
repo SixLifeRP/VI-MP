@@ -48,7 +48,8 @@ void lookAtWindow(uint64_t now) {
     g_game = found;
     RECT r;
     GetClientRect(g_game, &r);
-    if (r.right > 100 && r.bottom > 100) { g_w = r.right; g_h = r.bottom; }
+    const VimpPicture p = vimp_picture(r.right, r.bottom);  // what the overlay covers (host/overlay.cpp)
+    if (p.w > 100 && p.h > 100) { g_w = p.w; g_h = p.h; }
 }
 
 // ---- state ------------------------------------------------------------------------------------------

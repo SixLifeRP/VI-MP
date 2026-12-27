@@ -86,7 +86,7 @@
     })();
   }
 
-  const state = () => ({ text: $('text').value, notes: $('notes').value, caret: $('text').selectionStart, select: $('select').value, range: +$('range').value, check: $('check').checked, scroll: $('list').scrollTop, focus: document.activeElement.id, seen: seen.splice(0) });
+  const state = () => ({ text: $('text').value, notes: $('notes').value, caret: $('text').selectionStart, select: $('select').value, range: +$('range').value, check: $('check').checked, scroll: $('list').scrollTop, focus: document.activeElement.id, size: [innerWidth, innerHeight], seen: seen.splice(0) });
   const places = () => Object.fromEntries(['text', 'select', 'range', 'check', 'notes', 'list'].map(id => { const r = $(id).getBoundingClientRect(); return [id, [r.left, r.top, r.width, r.height].map(Math.round)]; }));
   addEventListener('message', async e => {
     const { ask, ms } = e.data;

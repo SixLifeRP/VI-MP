@@ -110,7 +110,7 @@ try:
                 check('correct token acknowledged',shim.recv(1)==b'K')
                 check('game protocol hello',frame(game)==(11,[]))
                 # Geometry is valid but invisible: never present an overlay over the user's desktop.
-                shim.sendall(b'G 0 0 0 0 800 450 1728 1080\nS F 800 450 FE IN IE\n')
+                shim.sendall(b'G 0 0 0 0 800 450 1728 1080 0 0 800 450\nS F 800 450 FE IN IE\n')
                 check('surface metadata forwarded unchanged',frame(game)==(15,['F','800','450','FE','IN','IE']))
                 for name in ['alpha','beta']:
                     text='abcdef' if name=='alpha' else 'uvwxyz'

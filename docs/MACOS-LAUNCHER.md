@@ -85,7 +85,13 @@ session stayed connected for over 6 minutes, and the game ran at 27 to 30 FPS. W
   session the player list, the status bar and the voice hint were on the screen; no other player was near to see a name.
 - **Letters too wide for their boxes.** Wine does not find VI:MP's typeface by name when its only face is bold
   (`ui: font family not found: Barlow Condensed`), and its GDI+ draws hard edges. `client/ui_kit.h` works around both;
-  checked with `ui_preview` under Wine 9, not in the game yet.
+  checked with `ui_preview` under Wine 9, not in the game yet. Wine 11, which WinMac uses, also calls every heavy face
+  bold: without `init()` asking for it that way the whole interface fell back to Arial in plain boxes. It has no Segoe
+  UI or Consolas either: `client/plainface.h` picks the face that is measured and drawn. Both checked with `ui_preview`
+  under Wine 11, not in the game yet.
+- **Black bars.** WinMac keeps the picture at 16:9 and leaves bars when the window has another shape. VI:MP's drawing,
+  the servers' pages and their mouse go by the picture and not by the window (`client/picture.h`). Checked with
+  stand-in windows under Wine and on a Mac without the game, not in the game yet.
 
 For an offline beta.8 compatibility package, supply the official beta.8 Windows ZIP:
 

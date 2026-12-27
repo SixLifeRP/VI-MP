@@ -619,6 +619,10 @@ target_compile_options(nui_device_diag_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(mouseblock_test mouseblock_test.cpp)
 target_compile_options(mouseblock_test PRIVATE /W4 /EHsc /utf-8)
 
+# picture_test: where the game's picture is inside its window (picture.h: all of it, but for WinMac's black bars), no game.
+add_executable(picture_test picture_test.cpp)
+target_compile_options(picture_test PRIVATE /W4 /EHsc /utf-8)
+
 # importhook_test: an import taken by an older vimp.asi that never unloaded is taken over (importhook.h), and the left
 # button read past user32 as the F8 console does. The older copy is a small DLL of that name.
 add_library(importhook_old SHARED importhook_old.cpp)

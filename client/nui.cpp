@@ -14,6 +14,7 @@
 #include "nui_surface.h"
 #include "nui_frame.h"
 #include "page_texture.h"
+#include "picture.h"
 #include "serverkeys.h"
 
 #include <algorithm>
@@ -626,8 +627,11 @@ bool cursorPosition(int& x, int& y) {
     HWND game = findGameHwnd();
     if (!game) return false;
     if (!ScreenToClient(game, &pt)) return false;
-    x = static_cast<int>(pt.x);
-    y = static_cast<int>(pt.y);
+    RECT r{};
+    GetClientRect(game, &r);
+    const VimpPicture picture = vimp_picture(r.right, r.bottom);
+    x = static_cast<int>(pt.x) - picture.x;
+    y = static_cast<int>(pt.y) - picture.y;
     return true;
 }
 
@@ -642,11 +646,12 @@ bool setCursorLocation(float x, float y) {
     if (!game) return false;
     RECT r{};
     if (!GetClientRect(game, &r)) return false;
-    int w = r.right - r.left, h = r.bottom - r.top;
+    const VimpPicture picture = vimp_picture(r.right, r.bottom);
+    const int w = picture.w, h = picture.h;
     if (w <= 0 || h <= 0) return false;
     float cx = std::clamp(x, 0.0f, 1.0f);
     float cy = std::clamp(y, 0.0f, 1.0f);
-    POINT pt{static_cast<LONG>(cx * static_cast<float>(w)), static_cast<LONG>(cy * static_cast<float>(h))};
+    POINT pt{picture.x + static_cast<LONG>(cx * static_cast<float>(w)), picture.y + static_cast<LONG>(cy * static_cast<float>(h))};
     if (!ClientToScreen(game, &pt)) return false;
     return SetCursorPos(pt.x, pt.y) != 0;
 }

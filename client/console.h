@@ -22,6 +22,7 @@
 #include "concore.h"
 #include "contoolbar.h"
 #include "consoleview.h"
+#include "picture.h"
 
 namespace console {
 
@@ -765,7 +766,7 @@ bool menuChecked(const std::string& command) {
     return s && s->b && *s->b;
 }
 
-// Screen input is converted into the same client-sized coordinate space as the overlay.
+// Screen input is converted into the same coordinate space as the overlay: the game's picture (picture.h).
 void drawToolbar(const contoolbar::Layout& layout) {
     using namespace kit;
     HWND window = GetForegroundWindow();
@@ -773,17 +774,20 @@ void drawToolbar(const contoolbar::Layout& layout) {
     RECT r{};
     bool at = gameInFront() && !nui::cursorTaken() && window && GetCursorPos(&pt) &&
               ScreenToClient(window, &pt) && GetClientRect(window, &r) && r.right > 0 && r.bottom > 0;
+    const VimpPicture picture = vimp_picture(r.right, r.bottom);
+    pt.x -= picture.x;
+    pt.y -= picture.y;
     int dx = 0, dy = 0;
     mouseblock::takeMotion(dx, dy);
     if (at) {
         CURSORINFO ci{sizeof ci};
         const bool visible = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor;
-        g_pointer.step(pt.x, pt.y, visible, dx, dy, static_cast<float>(r.right), static_cast<float>(r.bottom));
+        g_pointer.step(pt.x, pt.y, visible, dx, dy, static_cast<float>(picture.w), static_cast<float>(picture.h));
     } else {
         g_pointer.reset();
     }
-    const float mx = at ? g_pointer.x * W / r.right : -1;
-    const float my = at ? g_pointer.y * H / r.bottom : -1;
+    const float mx = at ? g_pointer.x * W / picture.w : -1;
+    const float my = at ? g_pointer.y * H / picture.h : -1;
     at = at && mx >= 0 && my >= 0 && mx < W && my < H;
     enqueueToolbar(g_toolbar.pointer(layout, mx, my, leftDown(), at));
     const int hot = at ? g_toolbar.hit(layout, mx, my) : -1;

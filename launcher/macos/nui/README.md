@@ -93,6 +93,8 @@ from the shell:
   the keyboard and the mouse, and gives it back when it closes; the next click in the game steers the camera again. The
   game's own keys do not arrive meanwhile. A page that keeps the game's input has no visible cursor there: F6 is WinMac's
   key to let go of the mouse.
+- **WinMac's black bars.** The window covers the game's whole client area, the pages only its 16:9 picture
+  (`client/picture.h`), as on Windows. A click on a bar stays with the page that has the mouse.
 - **Addresses.** A page is `nui://<resource>/<file>`, served from what the game sent.
   `https://cfx-nui-<resource>/…` is turned into that. `https://<resource>/<name>` is a callback.
 

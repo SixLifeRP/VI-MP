@@ -43,6 +43,7 @@
 
 #include "internal.h"
 #include "host.h"
+#include "../picture.h"
 #include "../plainface.h"
 
 #pragma comment(lib, "d2d1.lib")
@@ -753,7 +754,10 @@ DWORD WINAPI overlayThread(void*) {
         if (!GetClientRect(target, &cr)) continue;
         POINT org{0, 0};
         ClientToScreen(target, &org);
-        int w = std::min<LONG>(cr.right, 16384), h = std::min<LONG>(cr.bottom, 16384);
+        const VimpPicture picture = vimp_picture(cr.right, cr.bottom);  // 0..1 is the game's picture, not the bars around it
+        org.x += picture.x;
+        org.y += picture.y;
+        int w = std::min(picture.w, 16384), h = std::min(picture.h, 16384);
         if (w <= 0 || h <= 0) continue;
         // Repaint on a new list, on coming back into view, or when the window moved or resized.
         bool moved = org.x != lastOrg.x || org.y != lastOrg.y || w != dibW || h != dibH;

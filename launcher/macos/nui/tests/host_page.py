@@ -66,7 +66,9 @@ def front():
 
 
 class Run:
-    def __init__(self, name='page', **more):
+    # `bar`: black bars that wide at the left and the right of the game's picture, as WinMac leaves. `self.at` and
+    # W x H are always the picture.
+    def __init__(self, name='page', bar=0, **more):
         self.dir = out / name
         self.dir.mkdir(exist_ok=True)
         self.before = set(ps())
@@ -91,7 +93,9 @@ class Run:
         self.screen = [int(n) for n in screen.groups()]
         sw, sh = self.screen[:2]
         self.at = ((sw - W) // 2, (sh - H) // 2)
-        self.shim.sendall(f'G 1 1 {self.at[0]} {self.at[1]} {W} {H} {sw} {sh}\nS F {W} {H} FE IN IE\n'.encode())
+        self.window = (self.at[0] - bar, self.at[1], W + 2 * bar, H)
+        x, y, w, h = self.window
+        self.shim.sendall(f'G 1 1 {x} {y} {w} {h} {sw} {sh} {bar} 0 {W} {H}\nS F {W} {H} FE IN IE\n'.encode())
         t = time.time()
         self.game.sendall(enc(1, 'garage', 'index.html', (here / 'page.html').read_bytes()) + enc(2, 'garage', 'index.html'))
         answer = self.ask('abilities')
@@ -239,7 +243,7 @@ class Run:
         program = out / 'wine-captured-game'
         subprocess.run(['xcrun', 'swiftc', '-O', '-swift-version', '5', here / 'CapturedGame.swift', '-o', program], check=True)
         self.game.sendall(enc(5, 'garage', '0', '0', '0'))
-        game = subprocess.Popen([program, *map(str, self.at), str(W), str(H)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        game = subprocess.Popen([program, *map(str, self.window)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         os.set_blocking(game.stdout.fileno(), False)
         x, y = (a + b for a, b in zip(self.at, self.middle('notes')))
         results = {}
@@ -264,6 +268,11 @@ class Run:
             step('and gets the real mouse and keys', 'ab', lambda: real_input(x, y, 'click(); key(0, 1 << 18); key(51, 0); key(0, 0); key(11, 0);'),
                  lambda: self.ask('state')['notes'])
             self.capture('page')
+            left = self.window[0] + 10
+            step('a click on a black bar stays with the page', [], lambda: real_input(left, y, 'click();'), said)
+            status = json.loads((self.dir / 'status.json').read_text())
+            step('the page covers the game\'s picture and not the bars', [self.at[0] - self.window[0], 0, W, H], lambda: None, lambda: status['picture'])
+            step('and its own size is the picture\'s', [W, H], lambda: None, lambda: self.ask('state')['size'])
             step('without taking the game\'s mouse again', [], lambda: None, said)
             step('the game has the front after it', (['key'], str(game.pid)), lambda: focus('0', '0', '0'), lambda: (said(), front()))
             step('and takes the mouse at the next click', ['captured'], lambda: real_input(x, y, 'click();'), said)
@@ -333,7 +342,7 @@ runs, result = [], {}
 try:
     runs.append(Run())
     result = runs[0].run()
-    runs.append(Run('held-mouse', VIMP_NUI_MAC_TEST='0', VIMP_NUI_MAC_TAKES_MOUSE='1'))
+    runs.append(Run('held-mouse', bar=40, VIMP_NUI_MAC_TEST='0', VIMP_NUI_MAC_TAKES_MOUSE='1'))
     result['held_mouse'] = runs[1].held_mouse()
     runs[1].end({})
 finally:

@@ -91,7 +91,8 @@ has, in a window of its own over the game (decision of 2026-12-10, see FIVEM-COM
 7. `SetNuiFocusKeepInput(true)`: with cursor-only focus (`SetNuiFocus(false, true)`), the NUI window takes mouse
    clicks using `WS_EX_NOACTIVATE` without stealing foreground keyboard focus from the game. With keyboard focus
    (`SetNuiFocus(true, ...)`), `vimp nui` takes foreground for typing while `RegisterKeyMapping` and voice PTT
-   remain active. `GetNuiCursorPosition()` returns client-area pixel coordinates and `SetCursorLocation(x, y)`
+   remain active. `GetNuiCursorPosition()` returns pixel coordinates inside the game's
+   picture (its client area, without the black bars WinMac can leave on a Mac) and `SetCursorLocation(x, y)`
    moves the cursor within normalized `[0..1]` bounds while the game or NUI window is in front.
 8. `RegisterNuiCallback` is aliased to `RegisterNUICallback`, and `RegisterNuiCallbackType(name)` dispatches
    `__cfx_nui:<name>` local events. Callback errors are caught with `xpcall`, logged, and answered with `{}` so

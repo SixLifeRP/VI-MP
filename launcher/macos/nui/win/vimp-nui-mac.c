@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "../../../../client/picture.h"
 
 // ---- layouts shared with vimp.asi (client/nui_surface.h) ------------------------------------------------
 enum { kHeaderBytes = 4096, kOffMagic = 0, kOffVersion = 4, kOffWidth = 8, kOffHeight = 12, kOffStride = 16,
@@ -185,6 +186,7 @@ static int drain_ring(void) {
 // ---- where the game is ---------------------------------------------------------------------------------
 typedef struct {
     int visible, front, x, y, w, h, screen_w, screen_h;
+    VimpPicture picture;  // where the game's picture is inside x, y, w, h: the pages go there (client/picture.h)
 } Place;
 
 static void measure(HWND game, DWORD game_pid, Place *p) {
@@ -200,6 +202,7 @@ static void measure(HWND game, DWORD game_pid, Place *p) {
     p->y = origin.y;
     p->w = client.right - client.left;
     p->h = client.bottom - client.top;
+    p->picture = vimp_picture(p->w, p->h);
     p->screen_w = GetSystemMetrics(SM_CXSCREEN);
     p->screen_h = GetSystemMetrics(SM_CYSCREEN);
 }
@@ -253,7 +256,7 @@ static int nui(int argc, wchar_t **argv) {
     int ingame = surface && !(GetEnvironmentVariableA("VIMP_NUI_MAC_INGAME", off, sizeof off) == 1 && off[0] == '0') &&
                  make_input(me, ring_name, event_name, sizeof ring_name);
     HANDLE game_process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)game_pid);
-    Place last = {-1, -1, 0, 0, 0, 0, 0, 0}, now;
+    Place last = {-1, -1, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0}}, now;
     int surface_w = 0, surface_h = 0;
     ULONGLONG size_since = 0, next_beat = 0;
     for (;;) {
@@ -272,22 +275,23 @@ static int nui(int argc, wchar_t **argv) {
         measure(game, (DWORD)game_pid, &now);
         const ULONGLONG tick = GetTickCount64();
         if (memcmp(&now, &last, sizeof now) || tick >= next_beat) {
-            if (!sendf("G %d %d %d %d %d %d %d %d\n", now.visible, now.front, now.x, now.y, now.w, now.h, now.screen_w,
-                       now.screen_h))
+            if (!sendf("G %d %d %d %d %d %d %d %d %d %d %d %d\n", now.visible, now.front, now.x, now.y, now.w, now.h, now.screen_w,
+                       now.screen_h, now.picture.x, now.picture.y, now.picture.w, now.picture.h))
                 break;
             if (now.w != last.w || now.h != last.h) size_since = tick;
             last = now;
             next_beat = tick + 1000;
         }
         // A picture section per size, once the size has stood still for a moment (a window being resized).
-        if (ingame && now.w >= 64 && now.h >= 64 && now.w <= 16384 && now.h <= 16384 &&
-            (now.w != surface_w || now.h != surface_h) && tick - size_since >= 250) {
-            if (!announce_surface(me, now.w, now.h, ring_name, event_name)) {
+        const int w = now.picture.w, h = now.picture.h;
+        if (ingame && w >= 64 && h >= 64 && w <= 16384 && h <= 16384 && (w != surface_w || h != surface_h) &&
+            tick - size_since >= 250) {
+            if (!announce_surface(me, w, h, ring_name, event_name)) {
                 ingame = 0;
                 if (!sendf("W cannot make the in-game sections (error %lu)\n", GetLastError())) break;
             }
-            surface_w = now.w;
-            surface_h = now.h;
+            surface_w = w;
+            surface_h = h;
         }
     }
     closesocket(g_host);
