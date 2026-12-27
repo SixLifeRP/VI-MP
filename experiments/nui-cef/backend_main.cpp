@@ -31,6 +31,7 @@ std::filesystem::path AdjacentRuntime() {
 // Windows releases this handle on abrupt termination, so there is no stale lock.
 class Profile {
 public:
+    explicit Profile(const wchar_t* name) : name_(name) {}
     bool Open() {
         wchar_t folder[32768];
         const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", folder,
@@ -38,7 +39,7 @@ public:
         if (!length || length >= sizeof(folder) / sizeof(*folder)) return false;
         const std::filesystem::path appdata(folder);
         if (!appdata.is_absolute()) return false;
-        root_ = appdata / L"ViMP" / L"nui-cef";
+        root_ = appdata / L"ViMP" / name_;
         std::error_code ec;
         std::filesystem::create_directories(root_, ec);
         if (ec) return false;
@@ -54,12 +55,13 @@ public:
     }
 
 private:
+    const wchar_t* name_;
     std::filesystem::path root_;
     HANDLE guard_ = INVALID_HANDLE_VALUE;
 };
 }  // namespace
 
-extern "C" CEF_BOOTSTRAP_EXPORT int RunConsoleMain(int, char*[], void* sandbox_info, cef_version_info_t*) {
+extern "C" CEF_BOOTSTRAP_EXPORT int RunConsoleMain(int argc, char* argv[], void* sandbox_info, cef_version_info_t*) {
     const CefMainArgs args(GetModuleHandleW(nullptr));
     auto app = VimpCefApp();
     const int subprocess = CefExecuteProcess(args, app, sandbox_info);
@@ -74,7 +76,10 @@ extern "C" CEF_BOOTSTRAP_EXPORT int RunConsoleMain(int, char*[], void* sandbox_i
     const auto run = reinterpret_cast<RunNui>(GetProcAddress(rust, "vimp_nui_backend_run"));
     if (!run) return Error("Rust NUI entry was not exported");
 
-    Profile profile;
+    // The launcher's page in the game (cli/src/launcher_page.rs) runs in a process and a profile of its own: no server's
+    // page is ever in either.
+    const bool launcher = argc > 1 && std::string(argv[1]) == "launcher";
+    Profile profile(launcher ? L"nui-cef-launcher" : L"nui-cef");
     if (!profile.Open()) return Error("Chromium profile is already in use or unavailable");
     CefSettings settings;
     settings.no_sandbox = false;

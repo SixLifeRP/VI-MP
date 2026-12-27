@@ -1,12 +1,25 @@
-//! The launcher's page in the game (cli/src/ingame.rs) in a real WebView2, with this test as the game: what they say to
-//! each other over the pipes. No picture: this "game" has no window, and Windows' capture refuses every window on GitHub's
-//! machines. Windows only.
+//! The launcher's page in the game (cli/src/ingame.rs), with this test as the game: what they say to each other over the
+//! pipes. With VIMP_TEST_VIMP_EXE, a vimp.exe that has nui-cef\ beside it, it is Chromium's as in a release, and this
+//! "game" has a window, so its picture comes too. Without it, WebView2 and no picture: Windows' capture refuses every
+//! window on GitHub's machines. Windows only.
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
+
+fn with_chromium() -> Option<std::ffi::OsString> {
+    std::env::var_os("VIMP_TEST_VIMP_EXE").filter(|v| !v.is_empty())
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreateWindowExW(
+        ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize,
+        instance: isize, param: isize,
+    ) -> isize;
+}
 
 struct Launcher {
     child: Child,
@@ -29,7 +42,7 @@ impl Launcher {
     fn start(name: &str, script: &str) -> Launcher {
         let data = std::env::temp_dir().join(format!("vimp-ingame-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vimp"))
+        let mut child = Command::new(with_chromium().unwrap_or_else(|| env!("CARGO_BIN_EXE_vimp").into()))
             .args(["ingame", "--pid", &std::process::id().to_string(), "--server", "127.0.0.1:7788"])
             .env("LOCALAPPDATA", &data)
             .env("APPDATA", &data)
@@ -85,7 +98,17 @@ fn the_page_opens_joins_and_closes() {
     );
     page.hears("VIMP1\thello");
     page.say("something a library wrote");
+    if with_chromium().is_some() {
+        const VISIBLE_POPUP: u32 = 0x9000_0000;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        assert_ne!(unsafe { CreateWindowExW(0, class.as_ptr(), class.as_ptr(), VISIBLE_POPUP, 0, 0, 1200, 700, 0, 0, 0, 0) }, 0);
+    }
     page.say("VIMP1\topen");
+    if with_chromium().is_some() {
+        let picture = page.hears("VIMP1\tsurface\t");
+        let fields: Vec<&str> = picture.split('\t').collect();
+        assert_eq!((fields.len(), fields[3], fields[4]), (8, "1200", "700"), "{picture}");
+    }
     page.hears("VIMP1\tclose");
     let join = page.hears("VIMP1\tjoin\t");
     assert!(join.starts_with("VIMP1\tjoin\t127.0.0.1:9\tNobody\t"), "{join}");

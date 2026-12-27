@@ -1,8 +1,7 @@
-//! DUIs (`CreateDui`) in a real `vimp nui` (WebView2): their pages, messages, callbacks and mouse. This test is the
-//! game's side of the socket.
-//!
-//! What it does not show: the picture. Windows' capture refuses every window on GitHub's machines, so it is off here;
-//! client/dui_test.cpp checks it on a PC. Windows only, as `vimp nui` is.
+//! DUIs (`CreateDui`) in a real `vimp nui`: their pages, messages, callbacks and mouse. This test is the game's side of the
+//! socket. With VIMP_TEST_NUI_EXE (nui-cef\vimp_nui_game.exe) it is CEF, as in a release, and its pictures are looked at too.
+//! Without it, WebView2, whose pictures it does not show: Windows' capture refuses every window on GitHub's machines.
+//! client/dui_test.cpp checks the pictures in the game's textures on a PC. Windows only, as `vimp nui` is.
 #![cfg(windows)]
 
 mod nui_helper;
@@ -22,6 +21,7 @@ const TO_DUI_CLOSE: u8 = 51;
 const TO_DUI_URL: u8 = 52;
 const TO_DUI_MESSAGE: u8 = 53;
 const TO_DUI_MOUSE: u8 = 54;
+const FROM_DUI_SURFACE: u8 = 55;
 const FROM_DUI_FAILED: u8 = 56;
 
 const PAGE: &str = r#"<!DOCTYPE html><html><head></head><body style="margin:0;height:100vh;background:#204060"><script>
@@ -77,15 +77,56 @@ fn site() -> (String, mpsc::Receiver<String>) {
     (url, rx)
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenFileMappingA(access: u32, inherit: i32, name: *const u8) -> *mut core::ffi::c_void;
+    fn MapViewOfFile(map: *mut core::ffi::c_void, access: u32, high: u32, low: u32, bytes: usize) -> *const u8;
+}
+
+/// Waits until one of the section's three pictures (cli/src/nui_surface.rs) has PAGE's color in its middle.
+fn shows_the_page(section: &str, w: usize, h: usize) {
+    const HEADER: usize = 4096;
+    const READ: u32 = 4;
+    let name = format!("{section}\0");
+    let view = unsafe {
+        let map = OpenFileMappingA(READ, 0, name.as_ptr());
+        assert!(!map.is_null(), "no section {section}");
+        MapViewOfFile(map, READ, 0, 0, HEADER + 3 * w * h * 4)
+    };
+    assert!(!view.is_null(), "cannot read {section}");
+    let middle = |slot: usize| -> [u8; 4] {
+        let at = HEADER + slot * w * h * 4 + (h / 2 * w + w / 2) * 4;
+        std::array::from_fn(|i| unsafe { view.add(at + i).read_volatile() })
+    };
+    for _ in 0..200 {
+        if (0..3).any(|slot| middle(slot) == [0x60, 0x40, 0x20, 0xff]) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the picture is not the page's: {:?}", [middle(0), middle(1), middle(2)]);
+}
+
 #[test]
 fn a_dui_has_its_page_messages_callbacks_and_mouse() {
-    let mut h = Helper::start("dui", &["--no-dui-pictures", "--fake-media", "--own-network"]); // `site` is on this PC
+    let cef = std::env::var_os("VIMP_TEST_NUI_EXE").is_some_and(|v| !v.is_empty());
+    let mut args = vec!["--fake-media", "--own-network"]; // `site` is on this PC
+    if !cef {
+        args.push("--no-dui-pictures");
+    }
+    let mut h = Helper::start("dui", &args);
     h.next(FROM_HELLO);
     h.send(TO_FILE, &["tv", "index.html", PAGE]);
     h.send(TO_DUI_OPEN, &["1", "nui://tv/index.html", "400", "300"]);
     h.send(TO_DUI_MESSAGE, &["1", r#"{"size":1}"#]); // before the page has loaded: it waits
     assert_eq!(said(&mut h).0, "loaded");
     assert_eq!(said(&mut h).0, "400x300");
+
+    if cef {
+        let picture = h.next(FROM_DUI_SURFACE);
+        assert_eq!((picture[0].as_str(), picture[2].as_str(), picture[3].as_str()), ("1", "400", "300"));
+        shows_the_page(&picture[1], 400, 300);
+    }
 
     h.send(TO_DUI_MESSAGE, &["1", r#"{"ask":1}"#]);
     let (text, id) = said(&mut h);

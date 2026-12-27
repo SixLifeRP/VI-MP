@@ -9,10 +9,10 @@ use crate::nui_surface::{
 };
 
 // From experiments/nui-cef/cef_host.h and pinned CEF's include/internal/cef_types_input.h.
-const MOUSE_MOVE: i32 = 0;
-const MOUSE_DOWN: i32 = 2;
-const MOUSE_UP: i32 = 3;
-const MOUSE_WHEEL: i32 = 4;
+pub(crate) const MOUSE_MOVE: i32 = 0;
+pub(crate) const MOUSE_DOWN: i32 = 2;
+pub(crate) const MOUSE_UP: i32 = 3;
+pub(crate) const MOUSE_WHEEL: i32 = 4;
 const KEY_DOWN: i32 = 5;
 const KEY_UP: i32 = 6;
 const KEY_CHAR: i32 = 7;
@@ -20,9 +20,9 @@ const KEY_CHAR: i32 = 7;
 const SHIFT: u32 = 1 << 1;
 const CTRL: u32 = 1 << 2;
 const ALT: u32 = 1 << 3;
-const LEFT_MOUSE: u32 = 1 << 4;
-const MIDDLE_MOUSE: u32 = 1 << 5;
-const RIGHT_MOUSE: u32 = 1 << 6;
+pub(crate) const LEFT_MOUSE: u32 = 1 << 4;
+pub(crate) const MIDDLE_MOUSE: u32 = 1 << 5;
+pub(crate) const RIGHT_MOUSE: u32 = 1 << 6;
 const META: u32 = 1 << 7;
 const KEYPAD: u32 = 1 << 9;
 const IS_LEFT: u32 = 1 << 10;
@@ -41,7 +41,7 @@ struct Press {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct CefInput {
+pub(crate) struct CefInput {
     last: Option<Press>,
     releases: [Option<i32>; 3],
 }
@@ -73,7 +73,7 @@ fn key_location(vk: u32, scan: u32, extended: bool) -> u32 {
 }
 
 impl CefInput {
-    pub(super) fn translate(
+    pub(crate) fn translate(
         &mut self, event: InputEvent, scale: f64, now_ms: u64, double_click_ms: u64,
     ) -> Option<cef::Input> {
         let mut out = cef::Input {

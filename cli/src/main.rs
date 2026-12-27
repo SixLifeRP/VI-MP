@@ -47,6 +47,8 @@ mod update_health;
 #[cfg(windows)]
 mod ingame;
 #[cfg(windows)]
+mod pipe_line;
+#[cfg(windows)]
 mod nui;
 #[cfg(windows)]
 mod nui_surface;
