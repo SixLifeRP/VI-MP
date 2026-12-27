@@ -1391,6 +1391,7 @@ struct Remote : anim::CopyFight {
     longfall::Fall longFall;  // the copy falls: kept at its player's height
     gait::Storey storey;      // its player stands on something, it under it
     gait::RunKick runKick;    // put into the running motion when it does not get going
+    gait::GapGlide gapGlide;  // moved a little each frame while it sprints behind its player
     bool hurry = false;       // to the spot of its player, who stands (gait.h, spotPace)
     gait::SlowRun slowRun;    // it is told to run and does not go at its player's speed
     gait::WalkPace walkPace;  // more pace for a copy that walks slower than it is told (it limps)
@@ -7076,8 +7077,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
     }
     if (!onFoot || o.place) rm.runningAt = 0;
     else if (runner) rm.runningAt = now;
-    // A running copy is not moved along its way: its pace closes the gap (straightMbr). Each move cost the frame after
-    // it, and one frame in three stood still.
+    // A running copy is not placed along its way: its pace closes the gap (straightMbr). Each such move cost the frame after
+    // it, and one frame in three stood still. At its player's top speed no pace does: gait.h, GapGlide, below.
     // It brakes when its player lets go of the stick: one order to where its player will stand, which the game stops at. Before, it waited until
     // its player stood and was then held at the spot a few cm each frame: a ped moved each frame does not get on with its
     // stop, so it ran on in place at 3-4 m/s for 1.4 s, went 1.9 m past (2.7 at most) and walked back.
@@ -7512,6 +7513,27 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
                 logf("run start: player %u (%s): %llu ms on its copy goes %.1f m/s, its player %.1f, %.1f m behind%s", id, rm.name.c_str(),
                      static_cast<unsigned long long>(gait::RunKick::kCheckMs), own, spNow, o.behind, ++lines == 40 ? " (last such line)" : "");
         }
+    }
+    // It sprints as fast as its player and stays behind: brought nearer as it runs (gait.h, GapGlide).
+    if (rm.kind == ENTITY_PLAYER) {
+        static gait::GapGlide::Trust trust;
+        static int lines = 0;
+        gait::GapGlide& g = rm.gapGlide;
+        const bool told = runner && rm.psAt && !o.place && !brakes && !mayStop && !aimHolds && !rm.psStopping && !rm.meleeOn && !toCorner &&
+                          now - rm.lastJump > 1500 && newestSp > gait::GapGlide::kPlayerMps;
+        const bool was = g.on, worked = trust.works();
+        const float dx = p.pos[0] - curA[0], dy = p.pos[1] - curA[1], d = std::hypot(dx, dy);
+        const float go = g.step(told, curA, p.pos, p.vel, now, trust);
+        if (go > 0.0f && d > 0.01f && pedOrdersOk(rm.ped)) {
+            ++rm.diagMove.caught;
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(curA[0] + dx * go / d, curA[1] + dy * go / d, curA[2]), TRUE, TRUE, FALSE, -1.0f);
+        }
+        if (was && !g.on && lines < 40)
+            logf("glide: player %u (%s) sprints: its copy, %.1f m behind, is %.1f m behind %llu ms on, its own run %.1f m/s of %.1f%s%s", id, rm.name.c_str(),
+                 g.fromM, o.behind, static_cast<unsigned long long>(now - g.since), g.ownMps, spNow, g.lostNow ? ": it slowed down, let go" : "",
+                 ++lines == 40 ? " (last such line)" : "");
+        if (worked && !trust.works())
+            logf("glide: copies that are moved as they sprint slow down here (%d times, %d not): none is moved any more", trust.lost, trust.kept);
     }
     // It runs, told to go as fast as it can, and stays far slower than its player (gait.h, SlowRun).
     if (rm.kind == ENTITY_PLAYER && id != kMirrorId) {

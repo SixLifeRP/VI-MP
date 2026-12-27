@@ -318,6 +318,55 @@ int main() {
         check(w.step(false, 2.5f, 5, 3, 2, 1000) == 2.5f && w.step(true, 1.0f, NAN, 1, 1, 1016) == 1.0f && w.step(true, 1.8f, 3, 1.5f, 2, 1032) == 1.8f,
               "a run, a bad speed or a faster pace: left as they are");
     }
+    {  // GapGlide: a copy that sprints as fast as its player, brought nearer. legs: what being moved leaves of its run.
+        struct Out { float behind, worst, ahead; int moves; };
+        auto sprint = [](GapGlide::Trust& trust, float behind, int ms, float legs, float own = 7.0f, float beside = 0.0f, int dtMs = 16) {
+            GapGlide g;
+            float me[2] = {-behind, beside}, you[2] = {0, 0}, speed = own;
+            const float vel[2] = {7.0f, 0};
+            Out o{behind, behind, 0, 0};
+            for (int t = 0; t < ms; t += dtMs) {
+                const float dt = static_cast<float>(dtMs) * 0.001f;
+                const float go = g.step(true, me, you, vel, 1000 + t, trust);
+                if (go > 0) {
+                    const float dx = you[0] - me[0], dy = you[1] - me[1], d = std::hypot(dx, dy);
+                    me[0] += dx * go / d, me[1] += dy * go / d;
+                    ++o.moves;
+                }
+                speed += ((go > 0 ? legs * own : own) - speed) * std::fmin(1.0f, dt / 0.15f);
+                me[0] += speed * dt, you[0] += vel[0] * dt;
+                o.behind = you[0] - me[0];
+                o.worst = std::fmax(o.worst, o.behind);
+                o.ahead = std::fmax(o.ahead, -o.behind);
+            }
+            return o;
+        };
+        GapGlide::Trust trust;
+        Out o = sprint(trust, 2.3f, 3000, 1.0f);
+        check(o.behind < 0.4f && o.ahead == 0.0f, "2.3 m behind a sprint of 7 m/s: with its player in 3 s, never ahead (it stayed 2.3 m)");
+        check(trust.lost == 0 && trust.kept > 3 && trust.works(), "and it ran on");
+        o = sprint(trust, 2.3f, 3000, 1.0f, 7.0f, 0.0f, 33);
+        check(o.behind < 0.4f && o.ahead == 0.0f, "the same at 30 frames a second");
+        o = sprint(trust, 0.5f, 3000, 1.0f);
+        check(o.moves == 0, "half a metre behind: left alone");
+        o = sprint(trust, 2.0f, 3000, 1.0f, 7.0f, 1.8f);
+        check(o.moves == 0, "as far beside as behind (a turn): left alone");
+        o = sprint(trust, 2.3f, 3000, 1.0f, 3.0f);
+        check(o.moves == 0, "one that does not run at its player's pace: left alone");
+        GapGlide::Trust bad;
+        o = sprint(bad, 2.3f, 3000, 0.4f);
+        check(bad.lost == 1 && o.worst < 4.0f, "one that slows down when moved is let go after one look");
+        int tries = 1;
+        while (bad.works() && tries < 20) sprint(bad, 2.3f, 1500, 0.4f), ++tries;
+        check(tries == GapGlide::Trust::kLeastLost, "and after four such nobody is moved any more");
+        check(sprint(bad, 2.3f, 3000, 0.4f).moves == 0, "nobody");
+        GapGlide::Trust mostly{40, 5};
+        check(mostly.works(), "a few held by a wall among many that ran on: it goes on");
+        GapGlide g;
+        const float a[2] = {0, 0}, b[2] = {3, 0}, v[2] = {7, 0}, slow[2] = {5, 0}, broken[2] = {NAN, 0};
+        check(g.step(true, a, b, slow, 1000, trust) == 0 && g.step(true, a, b, broken, 1016, trust) == 0 && g.step(false, a, b, v, 1032, trust) == 0,
+              "a slower run, a bad speed or no order: none");
+    }
     std::printf("gait_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

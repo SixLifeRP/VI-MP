@@ -320,6 +320,85 @@ struct RunKick {
     }
 };
 
+// What it lost as it set off, given back. At the top pace a copy goes 7.0 to 7.2 m/s, and so does a player who sprints: no order
+// and no rate makes it faster (blendFor), so its gap stayed for the whole sprint. It is moved to its player's place a little
+// each frame, on top of its own run: at most a seventh of its speed, which the legs do not show.
+// Copies were slid before, and played no walk or run then (follow.h, snap): that was with the call that resets the ped's
+// movement. The one used now keeps it (RunKick::keeps). Whether the copy does run on is looked at all the same, by the ground
+// it covers without what it was moved: one that slows down is let go, and when that keeps happening nobody is moved again.
+struct GapGlide {
+    static constexpr float kPlayerMps = 5.5f;               // slower ones are caught up with by the pace
+    static constexpr float kFromM = 0.6f, kToM = 0.25f, kFarM = 7.0f;
+    static constexpr float kShare = 0.15f;                  // of its player's speed
+    static constexpr float kRunsShare = 0.85f, kLostShare = 0.7f;
+    static constexpr uint64_t kWatchMs = 300, kGapMs = 100, kRestMs = 3000;
+    // Of all copies, for the session.
+    struct Trust {
+        static constexpr int kLeastLost = 4, kKeptPerLost = 3;
+        int kept = 0, lost = 0;  // looks at a moved copy: it ran on, it did not
+        bool works() const { return lost < kLeastLost || lost * kKeptPerLost <= kept; }
+    };
+    bool on = false, lostNow = false;  // lostNow: let go this frame, as it stopped running
+    uint64_t last = 0, restTo = 0, since = 0;
+    float at[2] = {}, moved = 0, ground = 0, player = 0, secs = 0;
+    float ownMps = 0, fromM = 0;       // its own run in the last look; the gap it began with
+    bool runs = false;
+
+    void stop() { on = false, moved = 0.0f; }
+    // Once a frame. told: it runs under an order, straight on, and nothing else moves it. cur, pose, vel: its place, its
+    // player's and their speed. The metres to move it toward the pose now, 0: none.
+    float step(bool told, const float cur[2], const float pose[2], const float vel[2], uint64_t now, Trust& trust) {
+        lostNow = false;
+        const float sp = std::hypot(vel[0], vel[1]);
+        const float dt = last && now > last ? static_cast<float>(now - last) / 1000.0f : 0.0f;
+        const bool goes = told && std::isfinite(cur[0] + cur[1] + pose[0] + pose[1] + sp) && sp > kPlayerMps;
+        const bool gap = !last || now - last > kGapMs;
+        if (!goes || gap) {
+            stop();
+            runs = false;
+            ground = player = secs = 0.0f;
+            last = goes ? now : 0;
+            at[0] = cur[0], at[1] = cur[1];
+            return 0.0f;
+        }
+        if (dt <= 0.0f) return 0.0f;
+        const float ux = vel[0] / sp, uy = vel[1] / sp;
+        ground += (cur[0] - at[0]) * ux + (cur[1] - at[1]) * uy - moved;
+        player += sp * dt;
+        secs += dt;
+        last = now, at[0] = cur[0], at[1] = cur[1], moved = 0.0f;
+        const float dx = pose[0] - cur[0], dy = pose[1] - cur[1], d = std::hypot(dx, dy);
+        const float behind = dx * ux + dy * uy, beside = std::fabs(dx * uy - dy * ux);
+        if (secs * 1000.0f >= static_cast<float>(kWatchMs)) {
+            ownMps = ground / secs;
+            const float share = ground / player;
+            ground = player = secs = 0.0f;
+            runs = share >= kRunsShare;
+            if (on && share < kLostShare) {
+                ++trust.lost;
+                restTo = now + kRestMs;
+                lostNow = true;
+                stop();
+                return 0.0f;
+            }
+            if (on) ++trust.kept;
+        }
+        const bool fits = behind < kFarM && beside < 0.5f * behind;
+        if (!on && runs && fits && behind > kFromM && now >= restTo && trust.works()) {
+            on = true, since = now, fromM = behind;
+            ground = player = secs = 0.0f;  // looked at from here on
+        }
+        if (!on) return 0.0f;
+        if (!fits || behind < kToM) {
+            stop();
+            return 0.0f;
+        }
+        const float go = std::fmin(kShare * sp * dt, behind);
+        moved = go * (behind / d);
+        return go;
+    }
+};
+
 // What blendFor gives is for a copy that walks well, over flat ground. One that limps goes at 0.74 of it (1.4 m/s for the 1.9 it was
 // told, 0.4.0-beta.3, 2026-12-26), so one that got 2.4 m behind a limping player of 1.3 came nearer by 0.12 m a second and was
 // still 1.4 m behind 7 s later. So a walking copy is given what it lacks: its own speed is looked at all the time, whatever
