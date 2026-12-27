@@ -33,7 +33,7 @@ if [ ! -s "$wrapper" ]; then
     # One compiler per processor; the object's name is the source's path.
     # shellcheck disable=SC2016
     xargs -n 1 -P "$(sysctl -n hw.ncpu)" sh -c 'xcrun clang++ -target "$target" -std=c++20 -fno-exceptions -fno-rtti \
-        -fvisibility=hidden -fvisibility-inlines-hidden -O2 -DNDEBUG -DWRAPPING_CEF_SHARED -I "$sdk" -c "$sdk/$1" \
+        -fvisibility=hidden -fvisibility-inlines-hidden -O2 -DNDEBUG -DWRAPPING_CEF_SHARED -w -I "$sdk" -c "$sdk/$1" \
         -o "$work/wrapper/$(printf %s "$1" | tr / _).o"' sh < "$work/sources"
     xcrun libtool -static -o "$work/wrapper.a" "$work"/wrapper/*.o
     mv "$work/wrapper.a" "$wrapper"
