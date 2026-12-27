@@ -443,7 +443,7 @@ final class Launcher: NSObject, NSApplicationDelegate, WKScriptMessageHandler, W
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.directoryURL = near?.deletingLastPathComponent()
+        panel.directoryURL = near.deletingLastPathComponent()
         guard panel.runModal() == .OK, let folder = panel.url else { return nil }
         guard let runtime = MacPlay.runtime(folder) else {
             tell("bad", MacPlay.runtimeKind(folder) == .wineOnly ? "mac.wine_only" : "mac.not_vodka")
