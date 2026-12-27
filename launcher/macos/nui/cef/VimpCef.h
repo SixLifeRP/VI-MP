@@ -47,10 +47,16 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)close;
 @end
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 /// Loads Chromium and makes the application object. Call before anything touches NSApplication.
 BOOL VimpCefStart(void);
 /// The application's loop, until VimpCefStop. Ends the process.
 void VimpCefRun(void) __attribute__((noreturn));
 void VimpCefStop(void);
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END
