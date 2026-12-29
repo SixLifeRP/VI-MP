@@ -98,6 +98,22 @@ inline void pedCarry(const float from[3], const float v[3], float dt, float hori
     }
 }
 
+// A person on the move is aimed a little past their newest pose, never past the present: at the newest pose their copy
+// went where they were a trip through the network ago (0.09 s on a fast line, 0.25 on a slow one). It was tried without
+// a bound before 0.3.0-beta.3 and copies overshot stops and turns. So: kPedPastMs at most, and less of it as soon as
+// their last poses slow down or turn (`older`: their velocity kSteadyMs or more before the newest pose; null: not known).
+// A stop takes a person ~0.4 s: by its middle the aim is back at the newest pose. How far (ms) for a pose `ageMs` old.
+constexpr int32_t kPedPastMs = 100, kSteadyMs = 90, kSteadyMaxMs = 300;
+inline int32_t pedPast(int32_t ageMs, const float* older, const float newest[2]) {
+    float share = 1.0f;
+    if (older) {
+        const float l = older[0] * older[0] + older[1] * older[1];
+        if (!(l < 0.25f)) share = std::fmin(1.0f, std::fmax(0.0f, (older[0] * newest[0] + older[1] * newest[1]) / l));
+    }
+    const int32_t most = ageMs < 0 ? 0 : ageMs > kPedPastMs ? kPedPastMs : ageMs;
+    return std::isfinite(share) ? static_cast<int32_t>(static_cast<float>(most) * share * share) : 0;
+}
+
 // Wrap-safe: t is at or after b within the short pose history window.
 inline uint8_t playerFlags(uint8_t a, uint8_t b, float fraction, uint32_t t, uint32_t bAt) {
     constexpr uint8_t gait = 3;

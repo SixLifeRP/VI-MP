@@ -170,7 +170,8 @@ neither. `--pings` puts players on different lines in one server and draws each 
 
 - **a car** where its driver is **now**: carried past its newest pose for up to `vimp_car_predict_ms` (300), and driven
   there by its velocity (`carTime`, `carryOn`, `driveVehicle`);
-- **a person** on the move at their **newest pose**, never past it (`ahead_ms`).
+- **a person** on the move up to 100 ms past their **newest pose** (`pastNewest`, `pedPast`), never past the present. At
+  their newest pose until 0.4.0-beta.3: the pose rate and line tables below were measured so.
 
 ```text
 cargo run --release -p vimp-netbench -- --pings 30,100,200 --players 24 --secs 30 --seeds 4 --matrix
@@ -184,7 +185,8 @@ cargo run --release -p vimp-netbench -- --pings 30,100,200 --players 24 --secs 3
 
 `--play` keys: `delay_ms`, `delay_max_ms`, `margin_ms`, `pct`, `window` (the adaptive delay), `blend_ms`, `car_lead` (0: a delay
 behind, 1: the present), `predict_ms`, `ahead_ms`, `past_ms` (how far past the newest pose a person is aimed, never past the
-present; the game: 0) and `run_on_ms`. All variants of a run see the same datagrams, so any difference is the playback.
+present; the game: 100), `steady_ms` (less of it when they brake or turn, against their pose this long before; the game:
+90; 0: always all of it) and `run_on_ms`. All variants of a run see the same datagrams, so any difference is the playback.
 
 | Column | Meaning |
 | --- | --- |
@@ -250,16 +252,23 @@ carried 100 ms further before the car brakes. No code needed: a server can set i
 
 | play | off_p95_m | 30 with 30 | 100 with 100 | 200 with 200 | astray_p95_m |
 | --- | --- | --- | --- | --- | --- |
-| **game** (`past_ms=0`) | 1.09 | 0.40 | 0.87 | 1.53 | 0.00 |
-| `past_ms=50` | 0.79 | 0.11 | 0.55 | 1.21 | 0.01 |
-| `past_ms=100` | 0.55 | 0.03 | 0.27 | 0.93 | 0.05 |
-| `past_ms=150` | 0.47 | 0.03 | 0.20 | 0.82 | 0.06 |
-| `past_ms=500,run_on_ms=250` (the present) | 0.24 | 0.03 | 0.14 | 0.46 | 0.13 |
+| `past_ms=0` (the game before) | 1.10 | 0.42 | 0.88 | 1.55 | 0.00 |
+| `past_ms=50` | 0.80 | 0.13 | 0.56 | 1.23 | 0.00 |
+| `past_ms=100,steady_ms=0` | 0.56 | 0.03 | 0.29 | 0.94 | 0.05 |
+| **game** (`past_ms=100,steady_ms=90`) | 0.57 | 0.07 | 0.30 | 0.94 | 0.02 |
+| `past_ms=150` | 0.49 | 0.07 | 0.22 | 0.84 | 0.03 |
+| `past_ms=500,steady_ms=0,run_on_ms=250` (the present) | 0.24 | 0.03 | 0.14 | 0.47 | 0.13 |
 
-**Candidate:** aim a person on the move up to 100 ms past their newest pose, never past the present. It halves the distance
-for a 5 cm wrong guess. This is not aiming past the present on a fast line: the
-cap that stops that came in 0.3.0-beta.3 because copies overshot stops and turns, so this one has to be seen in the game first: the
-bench has no legs.
+(`--pings 30,100,200 --players 24 --secs 30 --seeds 4 --tick 60`; 2026-12-29.) On a rough line (`--jitter-pct 40
+--loss-pct 4`) 1.24 before, 0.72 now; with games at 15 to 25 fps (`--fps 15-25`) 1.14 and 0.61.
+
+A person on the move is aimed up to 100 ms past their newest pose, never past the present: as far as that pose is old,
+so a fast line is guessed less than a slow one. It halves the distance. Until 0.3.0-beta.3 copies were aimed past the
+newest pose with no bound and overshot stops and turns, so the 100 ms shrink with the square of the speed they kept, on
+their way, over the last 90 ms: 56 after losing a quarter of it, 0 at a stop or a turn back. That takes the wrong guess
+from 5 cm to 2 for the same distance. Not while they aim, fight, crouch, swim or are off the ground. A server's
+`vimp_ped_run_on_ms 0` takes it away. **Not seen in the game yet, and the bench has no legs**: what to look at is a
+sprint that stops hard, and zigzags.
 
 ### What it does not measure
 

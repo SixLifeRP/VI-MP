@@ -3,7 +3,7 @@
 // vimp_delay_max_ms).
 //
 //   - Lateness : how late the newest pose of a sender comes (the shared clock when it arrived minus its time). It is
-//                its way to the server, the wait for the server's tick (up to 50 ms) and the way to us.
+//                its way to the server, the wait for the server's tick (up to 17 ms at 60 Hz) and the way to us.
 //   - target   : the delay that sender needs so that the pose after the moment we draw is (nearly) always here: its
 //                lateness (90th percentile of the last ~3 s) plus one pose interval and a margin, never under minMs
 //                (a LAN plays exactly as before) nor over maxMs. With minMs 120 a player with a 60 ms ping

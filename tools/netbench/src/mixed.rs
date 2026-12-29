@@ -2,8 +2,8 @@
 //!
 //! The other runs give everyone the same line and draw every remote a delay behind. A game does not: it aims a car at
 //! where its driver is *now*, carried past its newest pose (client/vimp.cpp `carTime`, client/interp.h `carryOn`), and
-//! a person at their newest pose (`ahead_ms`). So how much a slow line costs, and what carrying copies further or less
-//! far would change, is measured here. Playback never changes what goes over the network, so every `--play` variant is
+//! a person a little past their newest pose (`pastNewest`, `pedPast`). So how much a slow line costs, and what carrying
+//! copies further or less far would change, is measured here. Playback never changes what goes over the network, so every `--play` variant is
 //! drawn from the very same datagrams of one run.
 //!
 //! What is a copy of C++ code says which; keep them together.
@@ -66,8 +66,10 @@ pub struct Play {
     predict_ms: i32,
     /// ahead_ms: a person on the move is aimed this much past the delayed time...
     ahead_ms: i32,
-    /// ...but at most this far past their newest pose. The game: 0 (ahead_cap).
+    /// ...but at most this far past their newest pose, never past the present (interp.h, kPedPastMs)...
     past_ms: i32,
+    /// ...and less when they brake or turn: against their pose this long before the newest (0: not looked at).
+    steady_ms: i32,
     /// ped_run_on_ms
     run_on_ms: i32,
 }
@@ -85,7 +87,8 @@ impl Default for Play {
             car_lead: 1.0,
             predict_ms: 300,
             ahead_ms: 500,
-            past_ms: 0,
+            past_ms: 100,
+            steady_ms: 90,
             run_on_ms: 150,
         }
     }
@@ -114,6 +117,7 @@ impl std::str::FromStr for Play {
                 "predict_ms" => p.predict_ms = f as i32,
                 "ahead_ms" => p.ahead_ms = f as i32,
                 "past_ms" => p.past_ms = f as i32,
+                "steady_ms" => p.steady_ms = f as i32,
                 "run_on_ms" => p.run_on_ms = f as i32,
                 _ => return Err(format!("--play {kv}: no such key, or out of range")),
             }
@@ -406,6 +410,23 @@ fn foot_at(tl: &Timeline, t: u32, run_on_ms: i32) -> Option<(V2, V2)> {
     Some(ped_carry([last.pos[0], last.pos[1]], [last.vel[0], last.vel[1]], age as f32 / 1000.0, run_on_ms as f32 / 1000.0))
 }
 
+/// `pedPast`: how far past their newest pose a person is aimed, that pose being `age` ms old. `older`: their velocity
+/// a little before it.
+fn ped_past(age: i32, most: i32, older: Option<V2>, newest: V2) -> i32 {
+    let share = older.map_or(1.0, |o| {
+        let l = o[0] * o[0] + o[1] * o[1];
+        if l < 0.25 { 1.0 } else { ((o[0] * newest[0] + o[1] * newest[1]) / l).clamp(0.0, 1.0) }
+    });
+    (age.clamp(0, most) as f32 * share * share) as i32
+}
+
+/// Their velocity `steady_ms` or more before their newest pose (not over 300 ms before it).
+fn vel_before(tl: &Timeline, steady_ms: i32) -> Option<V2> {
+    let (newest, _) = tl.nth(tl.len().checked_sub(1)?)?;
+    let (_, p) = (0..tl.len() - 1).rev().filter_map(|i| tl.nth(i)).find(|(t, _)| tdiff(newest, *t) >= steady_ms).filter(|(t, _)| tdiff(newest, *t) < 300)?;
+    Some([p.vel[0], p.vel[1]])
+}
+
 struct Drawn {
     at: V2,
     /// The time shown (shared clock).
@@ -460,8 +481,10 @@ impl Copy {
         let mut at = self.blend.step(p, v, now, play.blend_ms, 8.0);
         let mut t = rt;
         if play.ahead_ms > 0 && len(v) > 1.0 {
-            // ahead_ms, aheadRoom
-            let room = tdiff(newest, rt) + if play.past_ms > 0 { play.past_ms.min(tdiff(st, newest).max(0)) } else { 0 };
+            // ahead_ms, aheadRoom, pastNewest
+            let older = if play.steady_ms > 0 { vel_before(tl, play.steady_ms) } else { None };
+            let last = tl.nth(tl.len() - 1)?.1.vel;
+            let room = tdiff(newest, rt) + ped_past(tdiff(st, newest), play.past_ms, older, [last[0], last[1]]);
             let ahead = rt.wrapping_add(room.clamp(0, play.ahead_ms) as u32);
             let (q, _) = foot_at(tl, ahead, play.run_on_ms)?;
             if len([q[0] - at[0], q[1] - at[1]]) < 8.0 {
@@ -986,6 +1009,16 @@ mod tests {
         for (dt, want) in [(0.05, [1.3, 1.9, 6.0, -2.0]), (0.1, [1.575, 1.8083, 4.0, -1.3333]), (0.2, [1.675, 1.775, 0.0, 0.0])] {
             let (p, v) = ped_carry([1.0, 2.0], [6.0, -2.0], dt, 0.15);
             near(&[p[0], p[1], v[0], v[1]], &want);
+        }
+        for (age, older, newest, want) in [
+            (60, Some([5.0, 0.0]), [5.0, 0.0], 60),
+            (240, Some([3.0, -4.0]), [3.0, -4.0], 100),
+            (240, Some([6.0, 0.0]), [4.5, 0.0], 56),
+            (240, Some([4.0, 0.0]), [3.0, 3.0], 56),
+            (240, Some([4.0, 0.0]), [-4.0, 0.0], 0),
+            (240, None, [5.0, 0.0], 100),
+        ] {
+            assert_eq!(ped_past(age, 100, older, newest), want, "{age} {older:?} {newest:?}");
         }
         near(&[forward_accel([10.0, 0.0], [11.0, 0.5], 0.1)], &[8.0]);
         near(&[bend_pull(0.1, 0.3, 16.0, 100, 300), bend_pull(0.3, 0.3, 16.0, 280, 300), bend_pull(0.3, 0.0, 16.0, 100, 300)], &[8.0, 4.5333, 4.0]);

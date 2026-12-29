@@ -193,6 +193,16 @@ int main(int argc, char** argv) {
               nextV[0] == 0 && p[0] < at[0] + v[0] * 0.15f, "ped stops at a bounded point and stays there");
         interp::pedCarry(at, v, 0.1f, 0.0f, p, w);
         check(near3(p, at, 1e-5f) && w[0] == 0, "zero prediction does not move");
+        // Past the newest pose: up to the present, 100 ms at most; less when they brake, none when they stop or turn back.
+        const float run[2] = {5.0f, 0.0f}, slows[2] = {3.75f, 0.0f}, bends[2] = {3.75f, 3.75f}, back[2] = {-5.0f, 0.0f}, stood[2] = {0.0f, 0.0f};
+        const float nan[2] = {NAN, 0.0f};
+        check(interp::pedPast(60, run, run) == 60 && interp::pedPast(240, run, run) == 100 && interp::pedPast(-5, run, run) == 0,
+              "a steady run is aimed at the present, 100 ms past the newest pose at most");
+        check(interp::pedPast(240, run, slows) == 56 && interp::pedPast(240, run, bends) == 56, "less when they brake or turn");
+        check(interp::pedPast(240, run, stood) == 0 && interp::pedPast(240, run, back) == 0, "nothing past a stop or a turn back");
+        check(interp::pedPast(240, slows, run) == 100 && interp::pedPast(240, stood, run) == 100 && interp::pedPast(240, nullptr, run) == 100,
+              "setting off and speeding up are not held back");
+        check(interp::pedPast(240, run, nan) == 0 && interp::pedPast(240, nan, run) == 0, "no guess from a broken velocity");
         check(interp::playerFlags(0x21, 0x06, 0.99f, 99, 100) == 0x22,
               "the next gait does not also release the current vehicle or start a jump");
         check(interp::playerFlags(0x21, 0x06, 1.0f, 100, 100) == 0x06,

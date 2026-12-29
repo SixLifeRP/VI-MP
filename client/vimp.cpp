@@ -241,7 +241,7 @@ struct Settings {
     float mirrorVehOffset[2] = {5.0f, 0.0f};  // the mirror's copy of our car: further aside
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     // A copy is never slid, only placed when a gap lasts (follow.h), and walks with TASK_GO_STRAIGHT_TO_COORD
-    // (rp-beta6 probe 8). aheadMs and leadMs never go past the newest pose (no guessed target).
+    // (rp-beta6 probe 8). aheadMs and leadMs end at the newest pose; pastNewest goes a little on from there.
     static constexpr int aheadMs = 500;                  // the ped follows the pose this much later (400-700 halve the error)
     static constexpr float minRate = 0.8f;               // lead's slowest walk animation while ahead
     static constexpr float rateCap = 1.15f;              // lead's walk animation rate at most this (the game drops a rate above 1.15)
@@ -6528,6 +6528,23 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
     }
 }
 
+// How far past the render time a player on the move is aimed when that is past their newest pose (interp.h, pedPast); 0:
+// it is not. Not while they aim, fight, crouch, swim or are off the ground: those follow their poses in their own way.
+uint32_t pastNewest(const Remote& rm, uint64_t now) {
+    if (rm.kind != ENTITY_PLAYER || rm.localClock || rm.samples.empty() || rm.aiming || rm.meleeOn) return 0;
+    const auto& last = rm.samples.back();
+    if (last.second.flags & (F_DUCK | F_SWIM | F_CLIMB | F_FALL | F_JUMP | F_VEHICLE)) return 0;
+    const float* older = nullptr;
+    for (size_t i = rm.samples.size() - 1; i-- > 0;) {
+        const int32_t back = tdiff(last.first, rm.samples[i].first);
+        if (back < interp::kSteadyMs) continue;
+        if (back < interp::kSteadyMaxMs) older = rm.samples[i].second.vel;
+        break;
+    }
+    const int32_t past = interp::pedPast(tdiff(sharedNow(now), last.first), older, last.second.vel);
+    return past > 0 ? static_cast<uint32_t>(std::max(0, tdiff(last.first, renderTime(rm, now)) + past)) : 0;
+}
+
 constexpr float kBirdFarM = 40.0f, kBirdLeadS = 1.0f;  // a bird's copy: placed when further off its way; how far ahead it is sent
 constexpr uint64_t kBirdOrderMs = 400;
 
@@ -6646,6 +6663,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
         rm.diagMove.besideSum += std::fabs(dx * p.vel[1] - dy * p.vel[0]) / speed;
     }
     const Pose drawn = p;  // where it is now, before the lead a walking copy is given
+    uint32_t beyond = 0;   // aimed this much past the render time, past its player's newest pose (0: not past it)
     if (speed > 1.0f) {
         // aheadMs: follow the pose this much later (the ped runs ~0.4 s behind what it is given); measured
         // above against the real one. For a player past its newest pose this is poseAt's extrapolation.
@@ -6658,6 +6676,16 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
             p.pos[1] = pf.pos[1];
             p.vel[0] = pf.vel[0];
             p.vel[1] = pf.vel[1];
+        }
+        // ...and on from there for a moment. The place only: its pace is still its player's own, not the one that
+        // poseAt brakes with when no pose comes.
+        beyond = pastNewest(rm, now);
+        if (beyond > ahead && poseAt(rm, renderTime(rm, now) + beyond, pf) &&
+            std::hypot(pf.pos[0] - drawn.pos[0], pf.pos[1] - drawn.pos[1]) < 8.0f) {
+            p.pos[0] = pf.pos[0];
+            p.pos[1] = pf.pos[1];
+        } else {
+            beyond = 0;
         }
     }
 
@@ -7035,7 +7063,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
     tg.gait = p.flags & GAIT_MASK;
     {
         Pose pa;  // the path 0.7 s later, from the timeline (the mirror has 1.5 s of it; a player 0.12 s, then a guess)
-        if (poseAt(rm, renderTime(rm, now) + aheadRoom(rm, now, static_cast<uint32_t>(g_cfg.leadMs)), pa) &&
+        if (poseAt(rm, renderTime(rm, now) + std::max(beyond, aheadRoom(rm, now, static_cast<uint32_t>(g_cfg.leadMs))), pa) &&
             std::isfinite(pa.pos[0]) && std::isfinite(pa.pos[1]) && std::hypot(pa.pos[0] - p.pos[0], pa.pos[1] - p.pos[1]) < 15.0f) {
             tg.haveAhead = true;
             for (int i = 0; i < 3; ++i) tg.ahead[i] = pa.pos[i];
