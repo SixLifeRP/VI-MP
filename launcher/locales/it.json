@@ -262,7 +262,7 @@
   "host.adv": "Avanzate",
   "host.adv.defaults": "Predefiniti",
   "host.tick": "Frequenza dei tick",
-  "host.tick.hint": "vimp_tick_hz, da {min} a {max} Hz (predefinito {def}). Indica quante volte al secondo il server invia a ogni giocatore le posizioni degli altri. Ogni giocatore invia la propria posizione 20 volte al secondo. Oltre i 20 Hz il vantaggio è minimo e il server invia più dati. Sotto i 20 Hz i movimenti degli altri sono meno fluidi.",
+  "host.tick.hint": "vimp_tick_hz, da {min} a {max} Hz (predefinito {def}). Indica quante volte al secondo il server invia a ogni giocatore le posizioni degli altri. Abbassalo se questo PC non riesce a stare al passo; sotto i 30 Hz gli altri si vedono un po' in ritardo e si muovono in modo meno fluido.",
   "host.range": "Raggio visivo",
   "host.range.hint": "vimp_range, da {min} a {max} metri (predefinito {def}). Entro questo raggio i giocatori vedono gli altri e le loro auto. Li perdono di vista quando la distanza supera il raggio di altri 50 m. Un raggio maggiore permette di vedere più lontano e aumenta il traffico in uscita dal server.",
   "host.res.missing": "assente dalla cartella",

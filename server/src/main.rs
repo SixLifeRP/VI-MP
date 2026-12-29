@@ -35,21 +35,24 @@ use {
 use logging::{log, ClientLogWriter, ClientLogs};
 use scripting::{Asks, FromScripts, Link, Scripts};
 
+/// How often the scripts, the voice and the web pages are given the world as it is, and `Wait(0)` comes back: not with
+/// each tick, or a faster sync would have every resource's loops run more often too. Events go to them at once.
+const AROUND_EVERY: Duration = Duration::from_millis(50);
 const STATS_EVERY: Duration = Duration::from_secs(10);
 
 fn usage() -> ! {
     eprintln!(
         "vimp-server check [--json] [--resource-doctor] [same server flags]: check local configuration, resources and UDP/TCP, then exit.
-         vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
+         vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 60] [--name VI:MP] [--spawn x,y,z[,heading]]
                      [--password P] [--cfg server.cfg] [--resources dir] [--health-port PORT]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
-         --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
+         --hz: ticks a second, poses leave with each ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
          --health-port: optional read-only HTTP health endpoint on 127.0.0.1 only (off by default).
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay_batch_ms, vimp_recv_batch, vimp_threads_send, vimp_threads_streamer, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_worldsync, vimp_npc_dense, vimp_traffic_dense, vimp_world, vimp_move_max_speed, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js_node, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_recv_batch, vimp_threads_send, vimp_threads_streamer, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_worldsync, vimp_npc_dense, vimp_traffic_dense, vimp_world, vimp_move_max_speed, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js_node, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -148,15 +151,10 @@ fn config(mut a: impl Iterator<Item = String>, check: bool, log: &dyn Fn(&str)) 
                         None => log(&format!("server.cfg: vimp_pvp {r} is not off, opt-in, on or teams: keeping {}", c.pvp.name())),
                     }
                 }
-                // Poses and events always go on as they come; relaying them with the tick (vimp_relay tick, as before
-                // 0.2.7) was the old way and its setting is gone.
-                if cfg.var("vimp_relay").is_some_and(|s| !s.trim().is_empty()) {
-                    log("server.cfg: vimp_relay is ignored: poses and events always go on as they come");
-                }
-                if let Some(b) = cfg.var("vimp_relay_batch_ms").filter(|s| !s.trim().is_empty()) {
-                    match b.trim().parse::<u64>() {
-                        Ok(ms) if ms <= 50 => c.relay_batch_ms = ms,
-                        _ => log(&format!("server.cfg: vimp_relay_batch_ms {b} is not 0 to 50: keeping {}", c.relay_batch_ms)),
+                // The tick alone decides when poses leave: what set another way is gone.
+                for old in ["vimp_relay", "vimp_relay_batch_ms"] {
+                    if cfg.var(old).is_some_and(|s| !s.trim().is_empty()) {
+                        log(&format!("server.cfg: {old} is ignored: poses leave with the tick (vimp_tick_hz), events at once"));
                     }
                 }
                 if let Some(j) = cfg.var("vimp_jacking").filter(|s| !s.trim().is_empty()) {
@@ -442,6 +440,13 @@ fn config(mut a: impl Iterator<Item = String>, check: bool, log: &dyn Fn(&str)) 
     if let Some(h) = hz {
         if c.set_tick_hz(h) != h {
             log(&format!("tick rate {h} Hz is outside {MIN_TICK_HZ} to {MAX_TICK_HZ}: using {} Hz", c.tick_hz));
+        }
+        // Until 0.4 it said nothing of when a pose leaves, and 20 was the default: many a server.cfg has it.
+        if c.tick_hz < 30 {
+            log(&format!(
+                "tick rate {} Hz: positions now leave with the tick and wait {} ms for it on average. {} Hz, the default, is smoother",
+                c.tick_hz, 500 / c.tick_hz, vimp_proto::DEFAULT_TICK_HZ
+            ));
         }
     }
     (bind.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}")), c, o)
@@ -924,6 +929,7 @@ fn main() {
 
     let period = Duration::from_micros(1_000_000 / tick_hz.max(1) as u64);
     let mut next_tick = Instant::now() + period;
+    let mut next_around = next_tick;
     // `quit`, Ctrl+C or a service manager's stop (SIGTERM): the players are put out with a reason, and the resources
     // stop QUIT_DRAIN later, once their playerDropped handlers have run and the refusals have gone out.
     stop_signal::install();
@@ -933,11 +939,7 @@ fn main() {
     // datagrams read in one pass (vimp_recv_batch at the most).
     let (mut pass_max, mut tick_late_max, mut batch_max) = (Duration::ZERO, Duration::ZERO, 0usize);
     loop {
-        let mut wait = next_tick.saturating_duration_since(Instant::now());
-        if let Some(due) = core.next_batch() {
-            wait = wait.min(Duration::from_millis(due.saturating_sub(ms())));
-        }
-        let mut next = inbox.recv_timeout(wait).ok();
+        let mut next = inbox.recv_timeout(next_tick.saturating_duration_since(Instant::now())).ok();
         let pass_start = Instant::now();
         let mut datagrams = 0;
         let mut stopped = false;
@@ -1016,10 +1018,15 @@ fn main() {
             core.step(ms());
             // Before the scripts' copy of the world follows: a handler of what the tick removed can still read it.
             scripts_in(&mut link, &mut core);
-            if let Some(l) = link.as_mut() {
-                l.tick(&core);
-                if let Some(line) = l.watch() {
-                    log(&line);
+            // The tick nearest to when it is due.
+            let around = now + period / 2 >= next_around;
+            if around {
+                next_around = (next_around + AROUND_EVERY).max(now + AROUND_EVERY / 2);
+                if let Some(l) = link.as_mut() {
+                    l.tick(&core);
+                    if let Some(line) = l.watch() {
+                        log(&line);
+                    }
                 }
             }
             if let Some(o) = observer.as_mut() {
@@ -1032,9 +1039,11 @@ fn main() {
                     scripts_held: Duration::from_millis(link.as_ref().and_then(|l| l.held()).map_or(0, |h| h.1)),
                 });
             }
-            room.put(core.voice_room());
-            core.take_voice_news();
-            *web_info.lock().unwrap() = Arc::new(web::Info::of(&core));
+            if around {
+                room.put(core.voice_room());
+                core.take_voice_news();
+                *web_info.lock().unwrap() = Arc::new(web::Info::of(&core));
+            }
             // One that takes longer than its period still leaves time to read what players send.
             next_tick = (next_tick + period).max(Instant::now() + period / 4);
         }

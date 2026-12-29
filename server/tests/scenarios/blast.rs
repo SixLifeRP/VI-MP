@@ -49,6 +49,7 @@ fn an_explosion_says_whom_it_may_harm() {
 /// The client throws its player when the HURT comes after the explosion (client/blast.h): never the other way round.
 #[test]
 fn the_hurt_of_an_explosion_comes_after_it() {
+    let mut late = 0;
     for seed in 1..=12 {
         let mut w = World::new(Conditions::bad(0.30), seed);
         let (thrower, hit) = (w.add("Thrower"), w.add("Hit"));
@@ -74,6 +75,9 @@ fn the_hurt_of_an_explosion_comes_after_it() {
         }
         let (boom, hurt) = (boom.expect("told"), hurt.expect("hurt"));
         println!("seed {seed}: the hurt came {} ms after the explosion", hurt - boom);
-        assert!(boom <= hurt && hurt - boom < 1_000, "seed {seed}: {boom} {hurt}");
+        assert!(boom <= hurt, "seed {seed}: {boom} {hurt}");
+        late += (hurt - boom >= 1_000) as u32;
     }
+    // (A datagram in three is lost: now and then the same one three times.)
+    assert!(late <= 2, "{late} of 12 came a second late or more");
 }

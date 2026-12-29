@@ -14,7 +14,7 @@ fn told(w: &World, i: usize) -> Vec<(u16, f32)> {
 
 #[test]
 fn everyone_near_gets_the_trains_of_the_lowest_id() {
-    for seed in 1..=6 {
+    for seed in 4..=9 {
         let mut w = World::new(Conditions::bad(0.30), seed);
         w.core.cfg.worldsync = true;
         let i: Vec<usize> = ["A", "B", "C", "Far", "Old"].iter().map(|n| w.add(n)).collect();

@@ -266,7 +266,7 @@
   "host.adv": "Advanced",
   "host.adv.defaults": "Defaults",
   "host.tick": "Tick rate",
-  "host.tick.hint": "vimp_tick_hz, {min} to {max}; default {def}. How many times a second the server sends everyone where the others are. Players send their own position 20 times a second, so above 20 there is little to gain and more upload; below 20 the others move less smoothly.",
+  "host.tick.hint": "vimp_tick_hz, {min} to {max}; default {def}. How many times a second the server sends everyone where the others are. Lower it if this PC does not keep up; below 30 the others are shown a little later and less smoothly.",
   "host.range": "Range",
   "host.range.hint": "vimp_range, {min} to {max} metres; default {def}. Players see each other (and their cars) within this distance, and stop past it plus 50 m. Larger: seen from farther, more upload for the server.",
   "host.res.missing": "not in the folder",

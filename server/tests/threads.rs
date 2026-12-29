@@ -267,6 +267,23 @@ fn scripts_and_sync_agree_though_neither_waits_for_the_other() {
     assert!(bans.contains("vimp:Bea"), "{bans}");
 }
 
+/// `Wait(0)` comes back 20 times a second as it always did, whatever the tick: a faster sync does not make every
+/// resource's loops cost more.
+#[test]
+fn a_faster_tick_does_not_run_the_scripts_more_often() {
+    let script = "CreateThread(function() Wait(1000) local n, from = 0, GetGameTimer() \
+        while GetGameTimer() - from < 2000 do n = n + 1 Wait(0) end print('turns ' .. n) end)";
+    let (_server, _, lines) = start("wait", script);
+    let begun = Instant::now();
+    while said(&lines, "turns ").is_none() && begun.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = all(&lines);
+    let turns: u32 = said.split("turns ").nth(1).and_then(|s| s.split_whitespace().next()?.parse().ok()).expect(&said);
+    // 40 in 2 s; fewer when the test machine is busy.
+    assert!((10..=48).contains(&turns), "{turns} in 2 s, at a tick of 60 Hz");
+}
+
 #[test]
 fn quit_ends_a_server_whose_script_never_comes_back() {
     let (mut server, _addr, lines) = start("stuck", "CreateThread(function() Wait(200) while true do end end)");

@@ -597,7 +597,6 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
     let mut rng = Rng::new(seed * 7919 + 1);
     let mut core = Core::new(Config {
         tick_hz: opts.tick,
-        relay_instant: opts.instant,
         max: n,
         net_budget_kbps: 512,
         max_dgram_bytes: opts.max_dgram,

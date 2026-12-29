@@ -90,8 +90,8 @@ EGG = {
         var("Max players", "Players at once.", "MAX_PLAYERS", "32", "required|integer|between:1,1024"),
         var("Range", "Metres within which players see each other (50 to 1000). Smaller sends less.", "RANGE",
             "300", "required|integer|between:50,1000"),
-        var("Tick rate", "Snapshots a second (10 to 30). Clients send 20 a second.", "TICK_HZ", "20",
-            "required|integer|between:10,30"),
+        var("Tick rate", "Ticks a second (10 to 128): positions leave with each. Lower it on a machine that does not "
+            "follow.", "TICK_HZ", "60", "required|integer|between:10,128"),
         var("Password", "Players must give it to join. Empty: open.", "SERVER_PASSWORD", "",
             "nullable|string|max:64"),
         var("Spawn", "Where freeroam players start: x,y,z[,heading]. Empty: the server's default.", "SPAWN", "",

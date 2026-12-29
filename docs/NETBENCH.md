@@ -15,7 +15,6 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --tick HZ                                 the server's tick (vimp_tick_hz)
   --pose-hz HZ                              poses a second each client sends (setr vimp_pose_hz, 10..128)
   --fps LO-HI                               the games' frame rates (default 45-90)
-  --relay instant|tick                      how poses go on: as they come (the server's only way), or the old tick relay
   --csv                                     CSV instead of a Markdown table
   --phase0                                  what the server and a current game run (docs/NETBENCH-PHASE0.md); without it the simulated clients are old ones
   --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
@@ -124,7 +123,7 @@ What the baseline says:
   Options N7 and N8.
 - **400 ms is not enough on a 400 ms round trip** (`awful`: the delay sits at its 400 ms ceiling, every frame is
   past the newest pose, 125 jumps a minute). Option N9 (the ceiling and how the delay follows).
-- **Instant relay buys ~70 ms for 4x the datagrams** (`--relay tick`: 35 datagrams a second down instead of 133,
+- **Instant relay buys ~70 ms for 4x the datagrams** (the tick relay of then, at 20 Hz: 35 datagrams a second down instead of 133,
   delay 224 instead of 152 on `good`, and 4x the jumps on `bad`). Option N1/N6: keep the latency, batch the
   datagrams.
 - **The server's cost grows with the square of the players in range**: 73 ms of CPU a second at 64 players all in
@@ -144,6 +143,25 @@ What the baseline says:
 
 30 is the best of the three for a little more traffic; 60 is no better and costs 75% more upload. Since 0.3.3 the
 client's pose rate is fixed at 30, near or far, and the near rate (60 near another player) is gone.
+
+## The tick decides when poses leave
+
+Until 0.4.0 the server passed each pose on as it came, one datagram for each of the players who saw it. Poses now leave
+with the tick (`vimp_tick_hz`, 60 by default); shots, seats and other events still leave at once.
+
+Error of the others within 50 m, p95 in metres, car / on foot (`--pings 30,100,200 --players 24 --secs 20 --seeds 4`,
+30 poses a second), on a normal line (`--jitter-pct 10 --loss-pct 1`) and a rough one (`40`, `4`), with what a player
+downloads on the normal one:
+
+| Poses leave | normal | rough | down |
+|---|---|---|---|
+| as they come, tick 20 (before) | 0.11 / 1.11 | 0.21 / 1.26 | 148 kbit/s |
+| with a tick of 20 Hz | 0.12 / 1.23 | 0.33 / 1.39 | 112 |
+| **with a tick of 60 Hz** | 0.11 / 1.13 | 0.22 / 1.28 | 132 |
+| with a tick of 128 Hz | 0.11 / 1.10 | 0.21 / 1.25 | 155 |
+
+At 60 Hz a pose waits 8 ms on average, too little to see here, and the tick shares the work of sending it out between
+`vimp_threads_streamer` threads. At 20 Hz the wait shows, so the default went from 20 to 60 with this.
 
 ## Mixed pings: is the pose rate or the line to blame? (2026-12-25, develop at 0.3.10-beta.2)
 
@@ -265,7 +283,7 @@ cargo test --release --locked -p vimp-server --test sim snapshot_budget -- --noc
 
 - **Wire matrix:** 32 players, fixed 20 Hz server tick, nearest neighbour 2 m away. Each sender supplies one or four
   poses per tick (20 or 80 poses/s); batching and baseline support stay fixed. The eight rows cross offered load,
-  negotiated full/quantized pose format and instant/legacy tick relay. Each reports **one observer's download**
+  negotiated full/quantized pose format. Each reports **one observer's download**
   during two measured seconds after warm-up: datagram count, actual encoded payload bytes, modeled IPv4+UDP bytes
   (payload + 28 per datagram), snapshot count and snapshot payload bytes. The datagrams in an instant row include
   regular tick traffic; the tick row is a separate reference, not an additive estimate. The nearest-pose age is the

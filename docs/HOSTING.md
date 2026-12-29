@@ -55,7 +55,7 @@ vimp-server --cfg server\server.cfg --bind 0.0.0.0:7788
 or `vimp host --cfg <file>` to run the launcher's file without the window (or take [the server alone](#the-server-alone-windows-and-linux)). Flags win over the cfg:
 
 ```text
-  vimp-server [--bind 127.0.0.1:7788] [--max 32] [--range 300] [--hz 20] [--name VI:MP]
+  vimp-server [--bind 127.0.0.1:7788] [--max 32] [--range 300] [--hz 60] [--name VI:MP]
               [--spawn x,y,z[,heading]] [--password P] [--cfg server.cfg] [--resources dir]
 ```
 
@@ -220,7 +220,7 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_map_reveal` | not set: lifted in a new game | `on` lifts the fog over the whole map for every player, also over their own save; `off` keeps it for every player. Game 1.0.2.1 only |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
 | `vimp_aircraft_range` | `1500` | Metres within which a plane or a helicopter with a pilot is seen, with everyone in it (50 to 2400; never less than `vimp_range`) |
-| `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
+| `vimp_tick_hz` | `60` | Ticks a second (10 to 128): positions leave with each. Lower it on a machine that does not follow |
 | `vimp_threads_send`, `vimp_threads_streamer` | a quarter of the machine's, 1 to 4 | Threads that send, and that work out what each player sees ([SERVER-THREADS.md](SERVER-THREADS.md)) |
 | `setr vimp_pose_hz` | `20` | Only for clients before 0.3.3: poses a second they send. Newer clients always send 30 |
 | `setr vimp_error_blend_ms` | `200` | A late pose's step is eased out over this many ms instead of being followed at once; `0` follows it at once, as before ([sync rates](SERVER-API.md#sync-rates)) |

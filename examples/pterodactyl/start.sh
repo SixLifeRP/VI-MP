@@ -94,7 +94,7 @@ main() {
     echo "[vimp] code: $(git -c safe.directory='*' -C "$repo_dir" log -1 --format='%h %s' "$(cat .vimp-built)" 2> /dev/null)"
 
     local args=(--bind "0.0.0.0:${SERVER_PORT}" --name "${SERVER_NAME:-VI:MP}" --max "${MAX_PLAYERS:-32}"
-        --range "${RANGE:-300}" --hz "${TICK_HZ:-20}")
+        --range "${RANGE:-300}" --hz "${TICK_HZ:-60}")
     [ -n "${SERVER_PASSWORD:-}" ] && args+=(--password "$SERVER_PASSWORD")
     [ -n "${SPAWN:-}" ] && args+=(--spawn "$SPAWN")
     # A FiveM-style server.cfg beside the server (and its resources folder) is used when there is one.

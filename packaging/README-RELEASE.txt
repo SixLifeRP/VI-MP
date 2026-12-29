@@ -106,7 +106,7 @@ Host a server
 In the window press "Host server": name, port (default 7788), who can join ("This PC" or "Network and
 internet"), max players, password, spawn point, resources and convars. It is saved as a FiveM-style
 server.cfg and runs while the window is open. With a password the server shows as locked and players type it
-when they connect. Under Advanced you can set the tick rate (10-30 Hz) and the streaming range (50-1000 m).
+when they connect. Under Advanced you can set the tick rate (10-128 Hz) and the streaming range (50-1000 m).
 Saved servers: "Add server" keeps an IP or host in the list, and Refresh asks every server again.
 
 From a terminal:

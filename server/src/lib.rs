@@ -3,7 +3,7 @@
 //!
 //! It knows the entities (players and what they claim), keeps the latest pose and the latest
 //! version of every node of each, and gives each player what is in range: SNAPSHOTs of poses
-//! tick_hz times a second (20 by default), and, reliably, the entities coming into range with all their nodes, the
+//! tick_hz times a second (60 by default), and, reliably, the entities coming into range with all their nodes, the
 //! nodes that change and the events that happen. It simulates nothing.
 
 pub mod ace;
@@ -112,8 +112,6 @@ pub const MAX_CLAIMS: usize = 16;
 /// the ceiling (a byte in HELLO_NPCS).
 pub const DEFAULT_NPC_CLAIMS: usize = 24;
 pub const MAX_NPC_CLAIMS: usize = 255;
-/// The most poses of one entity a snapshot carries besides its newest (those that came since the last tick).
-pub const FRESH_KEPT: usize = 3;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
 pub const CHAT_BURST: usize = 5;
 pub const CHAT_WINDOW_MS: u64 = 5_000;
@@ -184,7 +182,8 @@ pub const STATE_BURST: f64 = 20.0;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub max: usize,
-    /// Ticks (snapshots) per second, MIN_TICK_HZ to MAX_TICK_HZ (`Config::set_tick_hz`).
+    /// Ticks (snapshots) per second, MIN_TICK_HZ to MAX_TICK_HZ (`Config::set_tick_hz`). Poses leave with the tick and at
+    /// no other time; reliable items (events, nodes, hits) as soon as they are queued.
     pub tick_hz: u16,
     /// Seen within range_in metres, until beyond range_out (`Config::set_range`).
     pub range_in: f32,
@@ -222,15 +221,6 @@ pub struct Config {
     pub server_log_dir: String,
     /// vimp_server_log_total_mb: no more is written once the folder holds this much (default 500).
     pub server_log_total_mb: u64,
-    /// Always true on a real server (the vimp_relay convar is gone): a pose goes on to the players who see its entity
-    /// as it comes, and a reliable item (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms
-    /// later at 20 Hz). false, the old tick relay, is kept only for the tests and netbench to compare against.
-    pub relay_instant: bool,
-    /// vimp_relay_batch_ms: with relay_instant, a player is sent poses at most once in this many ms: a pose goes at
-    /// once if the last went that long ago, else with the others at the end of the wait, one datagram (up to
-    /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
-    /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
-    pub relay_batch_ms: u64,
     /// vimp_worldsync (off by default): the game's own people, traffic and parked cars, shared between players or not
     /// there at all; there is no world of each game's own. On, a game that says HELLO_NPCS and HELLO_TRAFFIC is answered,
     /// shares those near it (ENTITY_PED and vehicle claims) and sees the others'; where two players meet, the client of
@@ -341,8 +331,6 @@ impl Default for Config {
             server_log: false,
             server_log_dir: "server-logs".into(),
             server_log_total_mb: 500,
-            relay_instant: true,
-            relay_batch_ms: 10,
             recv_batch: 64,
             threads_send: 1,
             threads_streamer: 1,
@@ -378,6 +366,12 @@ impl Config {
     pub fn set_tick_hz(&mut self, hz: u16) -> u16 {
         self.tick_hz = hz.clamp(MIN_TICK_HZ, MAX_TICK_HZ);
         self.tick_hz
+    }
+
+    /// The most poses of one entity a snapshot carries besides its newest: all that the fastest sender sends in a tick
+    /// (a game sends 30 a second, up to 49 at some frame rates; older ones up to MAX_POSE_HZ), and two that came late.
+    fn fresh_kept(&self) -> usize {
+        usize::from(vimp_proto::MAX_POSE_HZ.div_ceil(self.tick_hz.max(1))) + 2
     }
 
     /// Sets the range within MIN_RANGE..=MAX_RANGE (and the leaving range above it); returns what it set.
@@ -465,6 +459,8 @@ struct Player {
     sees: HashSet<u16>,
     /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
     sees_spare: HashSet<u16>,
+    /// Distance rates: when the next pose of an entity is due to it (shared clock).
+    rate_next: HashMap<u16, u32>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -938,14 +934,12 @@ struct Entity {
     pose: Option<(u32, Pose)>,
     /// When the latest pose arrived, for bounded freshness checks independent of range replication.
     last_pose_at: Option<u64>,
-    /// The poses that came since the last tick, older than `pose` (at most FRESH_KEPT): a game sends when its frames
+    /// The poses that came since the last tick, older than `pose` (at most `Config::fresh_kept`): a game sends when its frames
     /// come, not in step with the tick, so two MOVEs often land between two ticks. Each snapshot carries them before
     /// `pose`, so no pose the owner sent is lost on the way (they were: one in five on a perfect network).
     fresh: Vec<(u32, Pose)>,
     /// `pose` came after the last tick (it has not been in a snapshot yet).
     fresh_since_tick: bool,
-    /// relay_instant: `pose` already went on to the players who saw the entity when it came (the tick skips it for them).
-    relayed: bool,
     seq: u32,
     /// A MOVE from the owner came since it got the entity: `seq` is its own count.
     seq_known: bool,
@@ -994,7 +988,6 @@ impl Entity {
             last_pose_at: None,
             fresh: Vec::new(),
             fresh_since_tick: false,
-            relayed: false,
             seq: 0,
             seq_known: false,
             nodes,
@@ -1048,18 +1041,13 @@ pub struct Core {
     global_blips_seq: u32,
     global_blips_sent_at: Option<u64>,
     out: Vec<(SocketAddr, Vec<u8>)>,
-    /// relay_instant: poses waiting for their batch, by the player they go to, with when it goes; when each player
-    /// was last sent a batch; and the soonest batch.
-    relay_out: HashMap<u16, (Vec<Moved>, u64)>,
-    relay_last: HashMap<u16, u64>,
-    /// Distance rates: (player, entity) -> when the next pose of that entity is due to that player (shared clock).
-    rate_next: HashMap<(u16, u16), u32>,
+    /// When an entity that is not moving is next said again (`REPEAT_MS`).
+    repeat_at: u64,
     /// Poses relayed and held back by distance rates, for the minute's `rates:` line.
     rate_sent: u64,
     rate_held: u64,
     rate_log_at: u64,
-    relay_due: Option<u64>,
-    /// relay_instant: a HURT was queued and nothing was flushed since.
+    /// A HURT was queued and nothing was flushed since.
     hurt_queued: bool,
     /// Lines for the console, for the caller to take.
     pub log: Vec<String>,
@@ -1226,13 +1214,10 @@ impl Core {
             global_blips_seq: 0,
             global_blips_sent_at: None,
             out: Vec::new(),
-            relay_out: HashMap::new(),
-            relay_last: HashMap::new(),
-            rate_next: HashMap::new(),
+            repeat_at: 0,
             rate_sent: 0,
             rate_held: 0,
             rate_log_at: 0,
-            relay_due: None,
             hurt_queued: false,
             log: Vec::new(),
             catalog: catalog::Catalog::default(),
@@ -2441,17 +2426,14 @@ impl Core {
                 let reported = e.handed_at.take().is_some();
                 e.seq = seq;
                 e.seq_known = true;
-                let instant = self.cfg.relay_instant;
-                // The pose it replaces was not in a snapshot yet when it came after the last tick: kept for the next
-                // (relay_instant: it already went on as it came).
-                if let Some(prev) = e.pose.filter(|_| e.fresh_since_tick && !e.relayed) {
+                // It leaves with the next tick, which alone decides when poses do; one that came since the last goes too.
+                if let Some(prev) = e.pose.filter(|_| e.fresh_since_tick) {
                     e.fresh.push(prev);
-                    if e.fresh.len() > FRESH_KEPT {
+                    if e.fresh.len() > self.cfg.fresh_kept() {
                         e.fresh.remove(0);
                     }
                 }
                 e.fresh_since_tick = true;
-                e.relayed = instant;
                 e.pose = Some((t, pose));
                 e.last_pose_at = Some(now);
                 let kind = e.kind;
@@ -2479,35 +2461,6 @@ impl Core {
                     }
                 }
                 self.rec_pose(id, net, t, pose);
-                if instant {
-                    // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
-                    // at once with relay_batch_ms 0, else with the other poses of the next few ms.
-                    let mut to = self.seers_of(net);
-                    to.retain(|&i| i != id);
-                    let batch = self.cfg.relay_batch_ms;
-                    for i in to {
-                        // Distance rates: fewer of a far one's poses (a pose held back goes at no tick either: the
-                        // entity counts as relayed). The receiver's playback measures each sender's interval itself.
-                        if !self.rate_goes(i, net, kind, t, &pose) {
-                            continue;
-                        }
-                        let due = self.relay_last.get(&i).map_or(now, |&l| (l + batch).max(now));
-                        let q = self.relay_out.entry(i).or_insert_with(|| (Vec::new(), due));
-                        // Older poses of the same entity still waiting go too, oldest first (at most FRESH_KEPT of
-                        // them, as a tick sends): poses that came bunched (a sender's hitch, a burst on its link) are
-                        // each a point of its path. Keeping only the newest drew a straight line across the corner
-                        // the others turned.
-                        let waiting = q.0.iter().filter(|m| m.net == net).count();
-                        if waiting > FRESH_KEPT {
-                            if let Some(i) = q.0.iter().position(|m| m.net == net) {
-                                q.0.remove(i);
-                            }
-                        }
-                        q.0.push(Moved { net, t, pose });
-                        self.relay_due = Some(self.relay_due.map_or(q.1, |d| d.min(q.1)));
-                    }
-                    self.poll(now);
-                }
             }
             (Msg::Rel { seq, item }, Some(id)) => {
                 let items = self.players.get_mut(&id).unwrap().rx.on_rel(seq, item);
@@ -2546,27 +2499,17 @@ impl Core {
             }
             _ => {}
         }
-        if self.cfg.relay_instant {
-            self.flush_reliable(now, id);
-        }
+        self.flush_reliable(now, id);
     }
 
-    /// relay_instant: the poses waiting for their batch go, when it is due. The server's loop calls it every pass
-    /// (every datagram and at least every 5 ms); a datagram and the tick call it too.
+    /// What does not wait for the tick, nor for a datagram: the hits scripts let through, the players' map blips. The
+    /// server's loop calls it every pass.
     pub fn poll(&mut self, now: u64) {
-        if self.relay_due.is_some_and(|d| now >= d) {
-            self.flush_relay(now);
-        }
         // The scripts had the hits after their datagrams were done with.
-        if self.cfg.relay_instant && self.hurt_queued {
+        if self.hurt_queued {
             self.flush_reliable(now, None);
         }
         self.global_blips_step(now);
-    }
-
-    /// When `poll` has a batch of poses to send, on the clock it is given; None: none waits.
-    pub fn next_batch(&self) -> Option<u64> {
-        self.relay_due
     }
 
     fn global_blips_step(&mut self, now: u64) {
@@ -2623,82 +2566,7 @@ impl Core {
         }
     }
 
-    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
-    /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
-    /// (`entities::rate_interval_ms`), but every one of what it aims at. Whether this pose of `net` (taken at `t`)
-    /// goes on to player `to`.
-    fn rate_goes(&mut self, to: u16, net: u16, _kind: u8, t: u32, pose: &Pose) -> bool {
-        let Some(me) = self.entities.get(&to) else { return true };
-        let Some((_, my)) = me.pose else { return true };
-        let from = self.watched_pose(to).map_or(f32::INFINITY, |w| w.dist2(pose));
-        let mut every = entities::rate_interval_ms(my.dist2(pose).min(from));
-        // Five a second is 38 m between two poses of a jet: 10 a second as far as it is seen.
-        if every > 100 && self.entities.get(&net).is_some_and(|e| e.flying) {
-            every = 100;
-        }
-        // What it aims at (its WEAPON node: aiming, and the point within 12 m of this one) comes in full.
-        if every > 0 && me.nodes.get(&NODE_WEAPON).and_then(|(_, d)| sync::aim_point(d)).is_some_and(|a| {
-            let d = [a[0] - pose.pos[0], a[1] - pose.pos[1], a[2] - pose.pos[2]];
-            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 12.0 * 12.0
-        }) {
-            every = 0;
-        }
-        if every == 0 {
-            self.rate_next.remove(&(to, net));
-            self.rate_sent += 1;
-            return true;
-        }
-        let (go, next) = entities::rate_due(self.rate_next.get(&(to, net)).copied(), t, every);
-        self.rate_next.insert((to, net), next);
-        if go {
-            self.rate_sent += 1;
-        } else {
-            self.rate_held += 1;
-        }
-        go
-    }
-
-    fn flush_relay(&mut self, now: u64) {
-        let mut ready: Vec<u16> = self.relay_out.iter().filter(|(_, (_, due))| *due <= now).map(|(&i, _)| i).collect();
-        // The order of a hash is another one each time, and a simulation could not be run again as it was.
-        ready.sort_unstable();
-        self.relay_last.retain(|i, _| self.players.contains_key(i));
-        let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
-        for i in ready {
-            let Some((mut moved, _)) = self.relay_out.remove(&i) else { continue };
-            let Some(p) = self.players.get_mut(&i) else { continue };
-            self.relay_last.insert(i, now);
-            // A resource can change buckets while a pose is waiting in the batch, before scope is rebuilt.
-            moved.retain(|m| {
-                p.sees.contains(&m.net) && self.entities.get(&m.net).is_some_and(|e| e.bucket == p.bucket)
-            });
-            let a = p.addr;
-            let tok = p.session_token;
-            let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
-            let batch_ack = (p.net_caps & blob::NET_BATCH) != 0 && p.rx.is_ack_due();
-            let mut ack_opt = batch_ack.then(|| p.rx.ack_pair());
-            if ack_opt.is_some() && !moved.is_empty() {
-                p.rx.clear_ack_due();
-            }
-            if use_quant {
-                p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
-                let qseq = p.quant_seq;
-                let chunks = Msg::encode_snapshot_quant_for(p.net_caps, qseq, &moved, ack_opt.take(), max_dgram);
-                for dgram in chunks {
-                    self.send_player_raw(a, tok, dgram);
-                }
-            } else {
-                let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
-                for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, cap) {
-                    let dgram = Msg::snapshot_with_ack(self.tick, chunk, ack_opt.take());
-                    self.send_player_raw(a, tok, dgram);
-                }
-            }
-        }
-        self.relay_due = self.relay_out.values().map(|(_, d)| *d).min();
-    }
-
-    /// relay_instant: the reliable items queued by this datagram (events, nodes, seats) go now, not at the next tick,
+    /// The reliable items queued by this datagram (events, nodes, seats) go now, not at the next tick,
     /// and its sender gets its ack now (its resend wait follows the round trip it measures).
     fn flush_reliable(&mut self, now: u64, from: Option<u16>) {
         self.hurt_queued = false;
@@ -2928,6 +2796,7 @@ impl Core {
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
                 sees_spare: HashSet::new(),
+                rate_next: HashMap::new(),
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -4386,6 +4255,8 @@ impl Core {
         self.crime.vehicle_gone(net);
         for p in self.players.values_mut() {
             vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
+            p.prio.forget(net);
+            p.rate_next.remove(&net);
             if p.sees.remove(&net) {
                 p.tx.push(Item::Gone { net });
             }
@@ -4552,7 +4423,9 @@ impl Core {
         for w in watchers {
             self.spectate(w, None);
         }
-        self.rate_next.retain(|&(to, net), _| to != id && net != id);
+        for p in self.players.values_mut() {
+            p.rate_next.remove(&id);
+        }
         if let Some(l) = self.record_stop(id) {
             self.log.push(l);
         }
@@ -5395,7 +5268,7 @@ impl Core {
         }
     }
 
-    /// One tick (`Config::tick_hz`, 20 a second by default): timeouts, who sees what, snapshots, reliable items due, acks.
+    /// One tick (`Config::tick_hz`, 60 a second by default): timeouts, who sees what, snapshots, reliable items due, acks.
     pub fn step(&mut self, now: u64) {
         self.record_step(now);
         self.now = now;
@@ -5478,6 +5351,10 @@ impl Core {
             }));
         }
         let watched: Vec<Option<Pose>> = self.players.keys().map(|&id| self.watched_pose(id)).collect();
+        let repeat = now >= self.repeat_at;
+        if repeat {
+            self.repeat_at = now + REPEAT_MS;
+        }
         let tick = Streamer {
             entities: &self.entities,
             cfg: &self.cfg,
@@ -5487,6 +5364,7 @@ impl Core {
             custom_range: &custom_range,
             tick: self.tick,
             now,
+            repeat,
         };
         // Each player's part changes that player only, and reads what no part changes: they are shared out between
         // threads (vimp_threads_streamer), and put together in the players' order, as one thread would leave them.
@@ -5506,9 +5384,8 @@ impl Core {
         for part in parts {
             self.script_in.extend(part.script_in);
             self.out.extend(part.out);
-            for k in part.gone {
-                self.rate_next.remove(&k);
-            }
+            self.rate_sent += part.sent;
+            self.rate_held += part.held;
         }
         self.custom_range = custom_range;
         self.rebuild_seers();
@@ -5516,10 +5393,12 @@ impl Core {
         for e in self.entities.values_mut() {
             e.fresh.clear();
             e.fresh_since_tick = false;
-            e.relayed = false;
         }
     }
 }
+
+/// An entity that does not move is said again this often at the most, whatever the tick (its pose may have been lost).
+const REPEAT_MS: u64 = 50;
 
 /// A datagram in its session's token, when it has one.
 fn with_token(token: u32, dgram: Vec<u8>) -> Vec<u8> {
@@ -5541,6 +5420,8 @@ struct Streamer<'a> {
     custom_range: &'a [u16],
     tick: u32,
     now: u64,
+    /// Entities that are not moving are said again at this tick.
+    repeat: bool,
 }
 
 /// What some players' part of a tick leaves for the core.
@@ -5548,8 +5429,9 @@ struct Streamer<'a> {
 struct Streamed {
     script_in: Vec<ScriptIn>,
     out: Vec<(SocketAddr, Vec<u8>)>,
-    /// (player, entity) pairs out of range now, for `Core::rate_next`.
-    gone: Vec<(u16, u16)>,
+    /// Poses that went on, and those the distance rates held back.
+    sent: u64,
+    held: u64,
 }
 
 impl Streamer<'_> {
@@ -5559,6 +5441,21 @@ impl Streamer<'_> {
             self.player(*id, p, *watched, sc, &mut done);
         }
         done
+    }
+
+    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
+    /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
+    /// (`entities::rate_interval_ms`), but every one of what it aims at. The least time between two poses of `e` for a
+    /// player `dist_sq` away.
+    fn rate_every(&self, e: &Entity, dist_sq: f32, aim: Option<[f32; 3]>, pose: &Pose) -> u32 {
+        let every = entities::rate_interval_ms(dist_sq);
+        // Within 12 m of the point it aims at.
+        let aimed = |a: [f32; 3]| (0..3).map(|i| (a[i] - pose.pos[i]).powi(2)).sum::<f32>() <= 12.0 * 12.0;
+        if every > 0 && aim.is_some_and(aimed) {
+            return 0;
+        }
+        // Five a second is 38 m between two poses of a jet: 10 a second as far as it is seen.
+        if e.flying { every.min(100) } else { every }
     }
 
     /// Who player `id` sees now, and what it is sent: the entities that came into range or left it, a snapshot, the
@@ -5598,6 +5495,8 @@ impl Streamer<'_> {
             }
             _ => cand.extend(self.entities.keys().copied()),
         }
+        // What it aims at (its WEAPON node) comes in full, however far.
+        let aim = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_WEAPON)).and_then(|(_, d)| sync::aim_point(d));
         for &net in cand.iter() {
             let Some(e) = self.entities.get(&net) else { continue };
             let Some((t, pose)) = e.pose else { continue };
@@ -5623,12 +5522,28 @@ impl Streamer<'_> {
             }
             sees.insert(net);
             let dist_sq = near.unwrap_or(0.0);
-            // relay_instant: this tick's newest pose already reached the players who saw the entity.
-            let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
-            // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
-            // time order and ignores a repeat; an older client does the same); which go now is the priority
-            // accumulator's call, below.
-            if !relayed {
+            let known = p.sees.contains(&net);
+            if known && e.fresh_since_tick {
+                // What it was already seeing moved: every pose since the last tick, oldest first (the receiver puts each
+                // in time order and ignores a repeat; an older client does the same), but for the distance rates.
+                let every = self.rate_every(e, dist_sq, aim, &pose);
+                if every == 0 && !p.rate_next.is_empty() {
+                    p.rate_next.remove(&net);
+                }
+                for &(t, pose) in e.fresh.iter().chain(&e.pose) {
+                    if every > 0 {
+                        let (go, next) = entities::rate_due(p.rate_next.get(&net).copied(), t, every);
+                        p.rate_next.insert(net, next);
+                        if !go {
+                            done.held += 1;
+                            continue;
+                        }
+                    }
+                    done.sent += 1;
+                    moved.push(Moved { net, t, pose });
+                }
+            } else if !known || self.repeat && e.last_pose_at.is_none_or(|at| self.now.saturating_sub(at) >= REPEAT_MS) {
+                // New to it, or not moving: which of these go now is the priority accumulator's call, below.
                 let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
                 let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
                 prio_cands.push((net, e.kind, dist_sq, speed, parked));
@@ -5639,7 +5554,7 @@ impl Streamer<'_> {
                 prio_flat.push(Moved { net, t, pose });
                 prio_range.insert(net, (start, prio_flat.len()));
             }
-            if !p.sees.contains(&net) {
+            if !known {
                 if e.kind == ENTITY_PLAYER && net != id {
                     scope_in.push(net);
                 }
@@ -5682,7 +5597,7 @@ impl Streamer<'_> {
         for net in gone {
             p.tx.push(Item::Gone { net });
             vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
-            done.gone.push((id, net));
+            p.rate_next.remove(&net);
             p.prio.forget(net);
             if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
                 scope_out.push(net);
@@ -5693,7 +5608,9 @@ impl Streamer<'_> {
         if !prio_cands.is_empty() {
             let entry_bytes = if (p.net_caps & blob::NET_QUANT) != 0 { 24 } else { 43 };
             let budget_bytes = if self.cfg.net_budget_kbps > 0 {
-                (self.cfg.net_budget_kbps as usize * 125) / self.cfg.tick_hz.max(1) as usize
+                // What the time since these last had their turn is worth.
+                let ms = (1000 / self.cfg.tick_hz.max(1) as usize).max(if self.repeat { REPEAT_MS as usize } else { 1 });
+                self.cfg.net_budget_kbps as usize * 125 * ms / 1000
             } else {
                 0
             };
@@ -5722,7 +5639,9 @@ impl Streamer<'_> {
         let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
         let mut out: Vec<Vec<u8>> = Vec::new();
         let mut ack_opt = (use_batch && p.rx.is_ack_due()).then(|| p.rx.ack_pair());
-        if use_quant {
+        if moved.is_empty() && !self.repeat {
+            // An empty snapshot says the server is there: at the repeats is enough. An ack goes by itself, below.
+        } else if use_quant {
             if ack_opt.is_some() {
                 p.rx.clear_ack_due();
             }

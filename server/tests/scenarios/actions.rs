@@ -232,7 +232,7 @@ fn a_fight_whose_other_side_leaves() {
 /// was said meanwhile.
 #[test]
 fn a_fight_that_leaves_and_comes_back_is_seen_as_it_is_now() {
-    let mut w = players(Conditions::bad(0.20), 3, &[0.0, 5.0]);
+    let mut w = players(Conditions::bad(0.20), 4, &[0.0, 5.0]);
     let id = w.id(0);
     set(&mut w, 0, NODE_WEAPON, weapon(PISTOL, false));
     set(&mut w, 0, NODE_MOTION, motion(MOTION_IDLE, MB_DUCK, 0, 0));

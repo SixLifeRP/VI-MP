@@ -127,12 +127,10 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Report player movement faster than this server-side threshold to resources and the server log.
 # Always on, detection only: suspicious poses are still relayed. Default threshold: 150 m/s.
 #set vimp_move_max_speed 150
-# Poses and events go on as they come (the least delay). Poses that come within this many ms go on together, one
-# datagram per player (with 32 players, at most 100 a second per player instead of ~620). 0 to 50; 0: each pose at
-# once. Default: 10.
-#set vimp_relay_batch_ms 10
-# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 30 a second, 60 with another player near.)
-#set vimp_tick_hz 20
+# Ticks a second: where players, vehicles and people are leaves with each; shots and other events leave at once. 10 to
+# 128. Default: 60. Lower it on a machine that does not follow (the stats line says how late the tick is). Clients send
+# their pose 30 times a second whatever this is. (vimp_relay_batch_ms is gone: the tick does its work.)
+#set vimp_tick_hz 60
 # Players send their pose 30 times a second, fixed since 0.3.3. Only older clients read vimp_pose_hz (default 20);
 # set it to 30 so they match.
 #setr vimp_pose_hz 30

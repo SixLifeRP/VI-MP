@@ -38,10 +38,10 @@ use queue::SendQueue;
 pub const MAGIC: [u8; 2] = *b"VM";
 pub const VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 7788;
-/// The server's tick rate: snapshots of poses per second. WELCOME tells the client; the client sends its
-/// own pose 30 times a second (fixed since 0.3.3; older clients: vimp_pose_hz, 20 by default) whatever this is, so above that a snapshot often repeats the
-/// last one.
-pub const DEFAULT_TICK_HZ: u16 = 20;
+/// The server's tick rate. Every pose the server has had since the last tick leaves with the next one, so a pose waits
+/// for half a tick on average: 8 ms at 60 Hz, 25 at 20. WELCOME tells the client, which sends its own pose 30 times a
+/// second whatever this is (fixed since 0.3.3; older clients: vimp_pose_hz, 20 by default).
+pub const DEFAULT_TICK_HZ: u16 = 60;
 /// Below 10 Hz the gap between snapshots (100 ms) nears the client's interpolation delay (delay_ms, 120).
 pub const MIN_TICK_HZ: u16 = 10;
 /// 128: for servers that want to try high rates (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8, 60 until 0.3.1.

@@ -5,8 +5,8 @@ a script that takes seconds, a slow disk or a console window someone is selectin
 
 | Thread | How many | What it does |
 |---|---|---|
-| sync | 1 | The core: every datagram but voice, joins, the relay of poses, the tick |
-| streamer | `vimp_threads_streamer`, the sync's thread included | At each tick, who sees what and what each player is sent |
+| sync | 1 | The core: every datagram but voice, joins, the tick |
+| streamer | `vimp_threads_streamer`, the sync's thread included | At each tick, who sees what and what each player is sent, poses included |
 | `net-send-N` | `vimp_threads_send` | Sends the datagrams. A player always has the same one, so theirs leave in order |
 | `receive` | 1 | Reads the socket, and nothing else |
 | `voice` | 1 | Who hears a frame of whose voice |
@@ -27,8 +27,8 @@ set vimp_threads_streamer 4
 Both take 1 to 32. The default is a quarter of the threads the machine runs at once, from 1 to 4. The console says at the
 start what is used, and warns when it is more than the machine has: then lower them.
 
-`vimp_threads_streamer 1` leaves that work to the sync's thread. Up to some 50 players that is the quickest, by 0.1 ms
-a tick at most; with 128 near each other, four threads take a quarter off the tick, and with 500 more than half.
+`vimp_threads_streamer 1` leaves that work to the sync's thread. Up to some 100 players that is the quickest, by 0.2 ms
+a tick at most; with 500, a tick takes 4.2 ms with one thread, 2.3 with two, 1.3 with four and 1.0 with eight.
 
 For someone who comes from alt:V's `[threads]`:
 
@@ -66,8 +66,8 @@ Past 100,000 waiting events, those of players' scripts, chat and commands are dr
 ## Working on it
 
 - The core (`lib.rs`) knows of no thread but the streamer's. What scripts want of it are `Asks`, run on the sync's
-  thread between two datagrams; what they need to know of it comes with the event (`Given`) or the tick (`World`). All
-  in `server/src/scripting.rs`.
+  thread between two datagrams; what they need to know of it comes with the event (`Given`), or 20 times a second
+  whatever the tick (`World`), which is when `Wait(0)` comes back too. All in `server/src/scripting.rs`.
 - Ids are reused: an `Ask` about a player or an entity that left before the scripts knew is dropped (`Link::apply`).
 - Never wait for another thread, read or write a file, or write to the console on the sync's thread. A file the core keeps
   is a `disk::Kept`. (Left there: `record` makes its file and `record list` reads the folder, when an admin asks.)

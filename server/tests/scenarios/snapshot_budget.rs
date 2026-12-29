@@ -27,12 +27,9 @@ impl Wire {
     }
 }
 
-fn crowd_row(samples: u64, quant: bool, instant: bool) -> Wire {
+fn crowd_row(samples: u64, quant: bool) -> Wire {
     let mut w = World::with(
-        Config {
-            relay_instant: instant,
-            ..Config::default()
-        },
+        Config::default(),
         Conditions::PERFECT,
         132,
     );
@@ -89,8 +86,8 @@ fn crowd_row(samples: u64, quant: bool, instant: bool) -> Wire {
     ages.sort_unstable();
     let p95 = ages[(95 * ages.len()).div_ceil(100) - 1];
     eprintln!(
-        "snapshot-budget players=32 ms=2000 samples_per_tick={samples} relay={} quant={quant} datagrams={} payload_bytes={} ipv4_udp_bytes={} snapshot_packets={} snapshot_payload_bytes={} nearest_age_p95_ms={p95} age_samples={}",
-        if instant { "instant" } else { "tick" }, wire.datagrams, wire.payload, wire.ipv4_udp_bytes(), wire.snapshots, wire.snapshot_payload, ages.len()
+        "snapshot-budget players=32 ms=2000 samples_per_tick={samples} quant={quant} datagrams={} payload_bytes={} ipv4_udp_bytes={} snapshot_packets={} snapshot_payload_bytes={} nearest_age_p95_ms={p95} age_samples={}",
+        wire.datagrams, wire.payload, wire.ipv4_udp_bytes(), wire.snapshots, wire.snapshot_payload, ages.len()
     );
     assert!(wire.snapshots > 0 && wire.snapshot_payload > 0);
     assert_eq!(
@@ -102,23 +99,21 @@ fn crowd_row(samples: u64, quant: bool, instant: bool) -> Wire {
 
 #[test]
 fn snapshot_budget_wire_matrix() {
-    for instant in [false, true] {
-        let mut prior = [0; 2];
-        for samples in [1, 4] {
-            let full = crowd_row(samples, false, instant);
-            let quant = crowd_row(samples, true, instant);
-            // Not an FPS or WAN latency claim. Only compare the controlled shapes on a lossless link.
-            assert!(
-                quant.ipv4_udp_bytes() < full.ipv4_udp_bytes(),
-                "quantization should save wire bytes"
-            );
-            let bytes = [full.ipv4_udp_bytes(), quant.ipv4_udp_bytes()];
-            assert!(
-                bytes.iter().zip(prior).all(|(new, old)| *new > old),
-                "the larger offered workload should be observable"
-            );
-            prior = bytes;
-        }
+    let mut prior = [0; 2];
+    for samples in [1, 4] {
+        let full = crowd_row(samples, false);
+        let quant = crowd_row(samples, true);
+        // Not an FPS or WAN latency claim. Only compare the controlled shapes on a lossless link.
+        assert!(
+            quant.ipv4_udp_bytes() < full.ipv4_udp_bytes(),
+            "quantization should save wire bytes"
+        );
+        let bytes = [full.ipv4_udp_bytes(), quant.ipv4_udp_bytes()];
+        assert!(
+            bytes.iter().zip(prior).all(|(new, old)| *new > old),
+            "the larger offered workload should be observable"
+        );
+        prior = bytes;
     }
 }
 

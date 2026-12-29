@@ -8,7 +8,7 @@
 //! the same seeded runs.
 //!
 //!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
-//!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]
+//!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--csv]
 //!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]
 //!   vimp-netbench --pings 30,100,200 [--play game|KEY=VALUE,...]... [--matrix] [--seeds N] (mixed.rs)
 
@@ -52,7 +52,6 @@ struct Opts {
     pose_hz: u16,
     /// The games' frame rates, lowest and highest (each client gets one in between).
     fps: (f64, f64),
-    instant: bool,
     csv: bool,
     // Phase 0 options (N1..N12). The server has batching, quantized poses, the priority scheduler, the retransmit
     // timer and the session token always on; these say what the simulated clients ask for (a client that asks for
@@ -96,7 +95,6 @@ impl Default for Opts {
             tick: 20,
             pose_hz: 30,
             fps: (45.0, 90.0),
-            instant: true,
             csv: false,
             net_batch: false,
             rto: false,
@@ -156,7 +154,6 @@ fn parse_args() -> Result<Opts, String> {
                 let (lo, hi) = f.split_once('-').unwrap_or((&f, &f));
                 o.fps = (lo.parse().map_err(|_| "--fps LO-HI")?, hi.parse().map_err(|_| "--fps LO-HI")?);
             }
-            "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
             // What the server and a current game now run: N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
             "--phase0" => {
@@ -202,7 +199,7 @@ fn parse_args() -> Result<Opts, String> {
     }
     if !o.mix.pings.is_empty() {
         if o.suite.is_some() || o.npcs + o.traffic + o.parked > 0 || o.churn || o.delay.is_some() {
-            return Err("--pings goes with --players, --secs, --seed, --seeds, --pose-hz, --fps, --tick, --relay and --play".into());
+            return Err("--pings goes with --players, --secs, --seed, --seeds, --pose-hz, --fps, --tick and --play".into());
         }
         if o.players < 2 * o.mix.pings.len() || o.secs == 0 || o.mix.seeds == 0 || !(10..=vimp_proto::MAX_POSE_HZ).contains(&o.pose_hz) {
             return Err("--pings needs a driver and a walker for each ping, a duration, a seed and a pose rate of 10..128".into());
@@ -346,7 +343,6 @@ impl Run {
         let rec_len = rows.last().map(|r| r.0).unwrap_or(1).max(1);
         let cfg = Config {
             tick_hz: opts.tick,
-            relay_instant: opts.instant,
             max: opts.players.max(2) + 1,
             net_budget_kbps: opts.budget_kbps,
             max_dgram_bytes: opts.max_dgram,
@@ -872,7 +868,7 @@ fn main() {
             }
             eprintln!(
                 "vimp-netbench [--synctest SUITE] [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
-                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--phase0] \
+                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--csv] [--phase0] \
                  [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]\n\
                  vimp-netbench --pings MS,MS,... [--jitter-pct N] [--loss-pct N] [--play game|KEY=VALUE,...]... [--matrix] [--seeds N]"
             );
@@ -888,7 +884,6 @@ fn main() {
         return;
     }
     let delay = opts.delay.map(|d| format!("{d} ms")).unwrap_or("adaptive".into());
-    let relay = if opts.instant { "instant" } else { "tick" };
     let head = [
         "profile", "players", "err_p50_m", "err_p95_m", "foot_p95_m", "car_p95_m", "err_max_m", "lag_p50_m", "delay_ms", "past_newest_%", "jumps_min",
         "event_p50_ms", "event_p99_ms", "join_ms", "up_kbps", "down_kbps", "down_kbps_max", "up_dgram_s", "down_dgram_s",
@@ -898,7 +893,7 @@ fn main() {
         println!("{}", head.join(","));
     } else {
         println!(
-            "vimp-netbench: {} players, {} s measured, seed {}, delay {delay}, tick {} Hz, relay {relay}, {} people, {} cars, {} parked{}\n",
+            "vimp-netbench: {} players, {} s measured, seed {}, delay {delay}, tick {} Hz, {} people, {} cars, {} parked{}\n",
             opts.players, opts.secs, opts.seed, opts.tick, opts.npcs, opts.traffic, opts.parked, if opts.churn { ", node churn" } else { "" }
         );
         println!("| {} |", head.join(" | "));

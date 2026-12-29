@@ -387,7 +387,7 @@ fn a_server_lets_in_only_its_version_or_newer() {
 #[test]
 fn tick_rate_and_range_stay_within_limits_and_welcome_says_the_rate() {
     let mut c = Config::default();
-    assert_eq!((c.tick_hz, c.range_in, c.range_out), (20, 300.0, 350.0));
+    assert_eq!((c.tick_hz, c.range_in, c.range_out), (60, 300.0, 350.0));
     assert_eq!(c.set_tick_hz(5), vimp_proto::MIN_TICK_HZ);
     assert_eq!(c.set_tick_hz(200), vimp_proto::MAX_TICK_HZ);
     assert_eq!(c.set_tick_hz(128), 128);
@@ -1020,61 +1020,35 @@ fn global_blips_send_no_positions_when_disabled_or_resource_is_absent() {
     assert!(no_resource.cl[a].global_blip_packets.is_empty(), "without playerblips, positions are never sent");
 }
 
-/// How old, on average, the newest pose of A that B holds is, and how long A's events take to reach B (sender's
-/// clock to B's), over an internet-like network (25 ms each way, up to 20 ms of jitter, `loss`).
-fn freshness(instant: bool, loss: f64, seed: u64) -> (f64, f64) {
-    let cond = Conditions { loss, duplicate: 0.0, delay_ms: 25, jitter_ms: 20 };
-    let mut w = World::new(cond, seed);
-    w.core.cfg.relay_instant = instant;
-    let (a, b) = (w.add("Ana"), w.add("Beto"));
-    w.run(3000, |w| w.walk(a, at(0.0)));
-    let ida = w.id(a);
-    let (mut age, mut n, mut ev, mut m, mut seen) = (0u64, 0u64, 0u64, 0u64, w.cl[b].events.len());
-    w.run(20_000, |w| {
-        w.walk(a, at(0.0));
-        if w.now % 170 == 0 {
-            let l = w.local(a);
-            w.cl[a].event(ida, EVENT_SHOOT, vec![0; 12], l);
-        }
-        let Some(st) = w.cl[b].server_now(w.local(b)) else { return };
-        if let Some(last) = w.cl[b].remotes.get(&ida).and_then(|r| r.timeline.last_t()) {
-            age += st.wrapping_sub(last) as u64;
-            n += 1;
-        }
-        for e in &w.cl[b].events[seen..] {
-            ev += st.wrapping_sub(e.1) as u64;
-            m += 1;
-        }
-        seen = w.cl[b].events.len();
-    });
-    (age as f64 / n.max(1) as f64, ev as f64 / m.max(1) as f64)
-}
-
+/// The tick alone decides when poses leave, every one since the last together; an event leaves at once.
 #[test]
-fn instant_relay_gets_poses_and_events_there_sooner() {
-    let (tick_pose, tick_ev) = freshness(false, 0.0, 11);
-    let (inst_pose, inst_ev) = freshness(true, 0.0, 11);
-    let (tick_pose_l, tick_ev_l) = freshness(false, 0.05, 12);
-    let (inst_pose_l, inst_ev_l) = freshness(true, 0.05, 12);
-    eprintln!(
-        "newest pose age / event delay, ms: tick {tick_pose:.0} / {tick_ev:.0}, instant {inst_pose:.0} / {inst_ev:.0}; \
-         with 5 % loss: tick {tick_pose_l:.0} / {tick_ev_l:.0}, instant {inst_pose_l:.0} / {inst_ev_l:.0}"
-    );
-    // The sim sends its poses on the tick's own 50 ms grid, so a pose waits less for the tick here than in a game.
-    assert!(inst_pose + 8.0 < tick_pose, "poses: instant {inst_pose:.0} ms, tick {tick_pose:.0} ms");
-    assert!(inst_ev + 15.0 < tick_ev, "events: instant {inst_ev:.0} ms, tick {tick_ev:.0} ms");
-    assert!(inst_ev_l + 30.0 < tick_ev_l, "events with loss: instant {inst_ev_l:.0} ms, tick {tick_ev_l:.0} ms");
+fn poses_leave_with_the_tick_and_events_at_once() {
+    let (mut core, a, _) = nearby_bucket_switch_pair();
+    bucket_switch_pose(&mut core, 1, a, 2, 51, 2.0);
+    bucket_switch_pose(&mut core, 1, a, 3, 60, 3.0);
+    core.poll(70);
+    assert!(bucket_switch_positions(&mut core, a).is_empty(), "before the tick");
+    let shot = vimp_proto::Item::Event { net: a, t: 70, event: EVENT_SHOOT, data: vec![0; 12] };
+    core.on_datagram(addr(1), &Msg::Rel { seq: 1, item: shot }.encode(), 70);
+    let to_b: Vec<_> = core.take_out().into_iter().filter(|(to, _)| *to == addr(2)).filter_map(|(_, b)| Msg::decode(&b)).collect();
+    assert!(to_b.iter().any(|m| matches!(m, Msg::Rel { item: vimp_proto::Item::Event { .. }, .. })), "{to_b:?}");
+    assert!(!to_b.iter().any(|m| matches!(m, Msg::Snapshot { .. })), "{to_b:?}");
+    core.step(100);
+    assert_eq!(bucket_switch_positions(&mut core, a), [2.0, 3.0]);
+    // Nothing new: said again now and then, not at each tick.
+    let again = (116..600).step_by(16).filter(|&t| {
+        core.step(t);
+        !bucket_switch_positions(&mut core, a).is_empty()
+    });
+    assert!((2..=10).contains(&again.count()));
 }
 
-/// `n` players walking near each other, each sending at 20 Hz on its own 10 ms slot: datagrams a second each client
-/// gets from the server, and how old the newest pose of player 0 is at player 1.
-fn crowd(n: usize, instant: bool, batch_ms: u64) -> (f64, f64) {
-    let cond = Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 25, jitter_ms: 20 };
-    let mut w = World::new(cond, 21);
+/// 32 players near each other: each is sent a tick's poses in a datagram or two, not one datagram for each pose.
+#[test]
+fn a_crowd_gets_its_poses_in_few_datagrams() {
+    let mut w = World::new(Conditions::PERFECT, 21);
     w.step_ms = 1;
-    w.core.cfg.relay_instant = instant;
-    w.core.cfg.relay_batch_ms = batch_ms;
-    let ids: Vec<usize> = (0..n).map(|i| w.add(&format!("P{i}"))).collect();
+    let ids: Vec<usize> = (0..32).map(|i| w.add(&format!("P{i}"))).collect();
     let send = |w: &mut World| {
         for &i in &ids {
             if w.now % 50 == (i as u64 * 7) % 50 && w.cl[i].id.is_some() {
@@ -1084,39 +1058,11 @@ fn crowd(n: usize, instant: bool, batch_ms: u64) -> (f64, f64) {
         }
     };
     w.run(3000, send);
-    let id0 = w.id(ids[0]);
     let start = w.to_clients;
-    let (mut age, mut k) = (0u64, 0u64);
-    w.run(10_000, |w| {
-        send(w);
-        let Some(st) = w.cl[ids[1]].server_now(w.local(ids[1])) else { return };
-        if let Some(last) = w.cl[ids[1]].remotes.get(&id0).and_then(|r| r.timeline.last_t()) {
-            age += st.wrapping_sub(last) as u64;
-            k += 1;
-        }
-    });
-    ((w.to_clients - start) as f64 / 10.0 / n as f64, age as f64 / k.max(1) as f64)
-}
-
-#[test]
-fn a_crowd_gets_its_poses_soon_in_few_datagrams() {
-    let n = 32;
-    let (tick_pkts, tick_age) = crowd(n, false, 10);
-    let (each_pkts, each_age) = crowd(n, true, 0);
-    let (batch_pkts, batch_age) = crowd(n, true, 10);
-    eprintln!(
-        "{n} players, datagrams a second per client / newest pose age: tick {tick_pkts:.0} / {tick_age:.0} ms, \
-         instant each {each_pkts:.0} / {each_age:.0} ms, instant batched 10 ms {batch_pkts:.0} / {batch_age:.0} ms"
-    );
-    assert!(each_pkts > 400.0, "instant, one per pose: {each_pkts:.0} a second");
-    // ~100 batches and the tick's 20 snapshots (empty when every pose already went: they keep the line alive).
-    assert!(batch_pkts <= 125.0, "batched: {batch_pkts:.0} a second");
-    assert!(batch_age + 5.0 < tick_age, "batched {batch_age:.0} ms vs tick {tick_age:.0} ms");
-    // A few players: poses seldom come within 10 ms of each other for one client, so they hardly wait (~1 ms).
-    let (few_each_pkts, few_each) = crowd(3, true, 0);
-    let (few_batch_pkts, few_batch) = crowd(3, true, 10);
-    eprintln!("3 players: each {few_each_pkts:.0}/s {few_each:.1} ms, batched {few_batch_pkts:.0}/s {few_batch:.1} ms");
-    assert!(few_batch <= few_each + 3.0, "3 players: batched {few_batch:.1} ms vs each {few_each:.1} ms");
+    w.run(10_000, send);
+    // (20 ticks a second here.)
+    let each = (w.to_clients - start) as f64 / 10.0 / ids.len() as f64;
+    assert!((20.0..=60.0).contains(&each), "{each:.0} datagrams a second to each");
 }
 
 /// A real recording (Larp 1, walking, running, a car) through the server, as B would draw it
@@ -1193,15 +1139,12 @@ fn every_pose_reaches_the_others_whatever_the_senders_rhythm() {
     assert_eq!(moving, 49, "poses that moved (all but the first, at x 0) seen by B");
 }
 
-/// With the instant relay a player is sent poses at most once in `relay_batch_ms`. Poses of one sender that come
-/// bunched within that window (a hitch of its game, a burst on its link) must each reach the others: the batch used
-/// to keep only the newest of them, and the others drew a straight line where the sender had turned.
+/// Poses of one sender that come bunched between two ticks (a hitch of its game, a burst on its link) must each reach
+/// the others: with only the newest of them, the others drew a straight line where the sender had turned.
 #[test]
-fn bunched_poses_all_reach_the_others_through_the_batch() {
+fn bunched_poses_all_reach_the_others() {
     let mut w = World::new(Conditions::PERFECT, 5);
     w.step_ms = 1;
-    w.core.cfg.relay_instant = true;
-    w.core.cfg.relay_batch_ms = 10;
     let (a, b) = (w.add("Ana"), w.add("Beto"));
     w.run(1000, |w| w.walk(a, at(0.0)));
     let ida = w.id(a);
@@ -1220,6 +1163,28 @@ fn bunched_poses_all_reach_the_others_through_the_batch() {
     let r = &w.cl[b].remotes[&ida];
     let moving = (0..r.timeline.len()).filter(|&i| r.timeline.nth(i).is_some_and(|(_, p)| p.pos[0] > 0.5)).count();
     assert_eq!(moving, 30, "bunched poses seen by B");
+}
+
+/// The slowest tick and a fast sender: every pose since the last tick still goes.
+#[test]
+fn a_slow_tick_drops_no_pose() {
+    let mut w = World::with(Config { tick_hz: 10, ..Config::default() }, Conditions::PERFECT, 5);
+    w.step_ms = 1;
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.run(1000, |w| w.walk(a, at(0.0)));
+    let ida = w.id(a);
+    let (mut sent, start) = (0u32, w.now);
+    // 50 a second, as a game at 50 frames sends.
+    w.run(1500, |w| {
+        if (w.now - start).is_multiple_of(20) && sent < 50 {
+            let l = w.local(a);
+            w.cl[a].send_move(ida, at(1.0 + sent as f32), l);
+            sent += 1;
+        }
+    });
+    let r = &w.cl[b].remotes[&ida];
+    let moving = (0..r.timeline.len()).filter(|&i| r.timeline.nth(i).is_some_and(|(_, p)| p.pos[0] > 0.5)).count();
+    assert_eq!((sent, moving), (50, 50));
 }
 
 // ---- stage 2: vehicles, weapons, health --------------------------------------------------------
@@ -4553,11 +4518,8 @@ fn routing_buckets_hide_players_in_other_worlds() {
 }
 
 /// Two nearby players, both visible in the default bucket after an ordinary scope tick.
-fn nearby_bucket_switch_pair(batch_ms: u64) -> (Core, u16, u16) {
-    let mut cfg = Config::default();
-    cfg.relay_instant = true;
-    cfg.relay_batch_ms = batch_ms;
-    let mut core = Core::new(cfg);
+fn nearby_bucket_switch_pair() -> (Core, u16, u16) {
+    let mut core = Core::new(Config::default());
     for (peer, name) in [(1, "Ana"), (2, "Beto")] {
         core.on_datagram(addr(peer), &Msg::Hello { version: vimp_proto::VERSION, name: name.into() }.encode(), 0);
     }
@@ -4582,37 +4544,24 @@ fn bucket_switch_positions(core: &mut Core, net: u16) -> Vec<f32> {
 }
 
 #[test]
-fn instant_pose_relay_stops_before_next_tick_when_a_player_switches_buckets() {
-    let (mut core, a, b) = nearby_bucket_switch_pair(0);
+fn a_pose_waiting_for_the_tick_does_not_cross_a_bucket_switch() {
+    let (mut core, a, b) = nearby_bucket_switch_pair();
     for (i, switched) in [a, b].into_iter().enumerate() {
+        let (seq, now) = (2 + i as u32 * 2, 100 + i as u64 * 100);
+        bucket_switch_pose(&mut core, 1, a, seq, now - 10, 2.0);
         assert!(core.set_player_routing_bucket(switched, 8));
-        let seq = 2 + i as u32 * 2;
-        bucket_switch_pose(&mut core, 1, a, seq, 51 + i as u64 * 2, 2.0);
+        core.step(now);
         assert!(bucket_switch_positions(&mut core, a).is_empty(), "old seer after moving player {switched}");
         assert!(core.set_player_routing_bucket(switched, 0));
-        bucket_switch_pose(&mut core, 1, a, seq + 1, 52 + i as u64 * 2, 3.0);
+        bucket_switch_pose(&mut core, 1, a, seq + 1, now + 40, 3.0);
+        core.step(now + 50);
         assert_eq!(bucket_switch_positions(&mut core, a), [3.0]);
     }
 }
 
 #[test]
-fn queued_pose_batch_is_rechecked_after_a_bucket_switch() {
-    let (mut core, a, b) = nearby_bucket_switch_pair(10);
-    bucket_switch_pose(&mut core, 1, a, 2, 51, 2.0);
-    assert_eq!(bucket_switch_positions(&mut core, a), [2.0]);
-    bucket_switch_pose(&mut core, 1, a, 3, 53, 3.0);
-    assert!(bucket_switch_positions(&mut core, a).is_empty(), "pose is waiting for its batch");
-    assert!(core.set_player_routing_bucket(b, 8));
-    core.poll(62);
-    assert!(bucket_switch_positions(&mut core, a).is_empty(), "do not send the buffered position to the old bucket");
-    assert!(core.set_player_routing_bucket(b, 0));
-    bucket_switch_pose(&mut core, 1, a, 4, 75, 4.0);
-    assert_eq!(bucket_switch_positions(&mut core, a), [4.0]);
-}
-
-#[test]
 fn new_identity_is_not_sent_to_seers_in_the_previous_bucket() {
-    let (mut core, a, b) = nearby_bucket_switch_pair(0);
+    let (mut core, a, b) = nearby_bucket_switch_pair();
     assert!(core.set_player_routing_bucket(b, 8));
     assert!(core.set_shown_name(a, "New display name"));
     core.step(100);

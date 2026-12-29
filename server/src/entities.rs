@@ -63,11 +63,6 @@ impl PriorityScheduler {
                 scored.push((*e, net));
             }
         }
-        // Keep accumulator bounded to currently visible entities.
-        if self.acc.len() > candidates.len() + 64 {
-            let live: std::collections::HashSet<u16> = candidates.iter().map(|c| c.0).collect();
-            self.acc.retain(|k, _| live.contains(k));
-        }
         // At the ceiling an old unsent pose ties a recently served, fast one. Rotate only
         // these ties; ID ordering everywhere else and the existing byte cap stay unchanged.
         let first = self.last_saturated.wrapping_add(1);
@@ -347,6 +342,16 @@ mod tests {
         assert_eq!((e.last_vehicle(1), e.last_vehicle(2)), (None, None));
         e.replace([row(1, 1, Some((20, -1))), row(0, 3, Some((20, -1))), row(30, 3, Some((20, -1))), row(31, 3, Some((20, 1))), car]);
         assert_eq!((e.ped_in_seat(20, -1), e.ped_in_seat(20, 1)), (Some(1), Some(31)));
+    }
+
+    #[test]
+    fn a_newcomer_alone_does_not_make_the_others_forget_their_turn() {
+        let far = |net: u16| (net, crate::ENTITY_VEHICLE, 250.0 * 250.0, 0.0, true);
+        let parked: Vec<_> = (1..=150).map(far).collect();
+        let mut s = PriorityScheduler::default();
+        assert_eq!(s.pick(&parked, 24, 0).len(), 150, "the first time, all");
+        assert_eq!(s.pick(&[far(200)], 24, 0), [200], "one drives into range between two turns of the others");
+        assert_eq!(s.pick(&parked, 24, 0).len(), 0, "their turn is not due yet");
     }
 
     /// Poses every `gap` ms thinned to one every `every`: how many go in 3 s.

@@ -895,7 +895,7 @@
   }
   // Advanced: the tick rate and the range (vimp_tick_hz, vimp_range), folded unless open or changed.
   function drawAdvanced(f, err, bad) {
-    const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] };
+    const a = f.advanced || { tickHz: [10, 60, 128], range: [50, 300, 1000] };
     const changed = Number(f.tickHz) !== a.tickHz[1] || Number(f.range) !== a.range[1];
     const open = f.advOpen || !!(f.errors.tickHz || f.errors.range);
     return `<h2 class="adv-head ${open ? 'open' : ''}" id="h-adv"><i class="chev">▸</i>${esc(t('host.adv'))}<small>${open ? '' : changed ? `${esc(f.tickHz)} Hz · ${esc(t('unit.m', { n: f.range }))}` : esc(t('host.adv.defaults'))}</small></h2>
@@ -977,7 +977,7 @@
     const max = Number(f.max);
     if (!Number.isInteger(max) || max < 1 || max > 255) e.max = t('host.err.max');
     if (f.spawnParts.slice(0, 3).some((v) => v === '' || !Number.isFinite(Number(v))) || (f.spawnParts[3] !== '' && !Number.isFinite(Number(f.spawnParts[3])))) e.spawn = t('host.err.spawn');
-    const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] };
+    const a = f.advanced || { tickHz: [10, 60, 128], range: [50, 300, 1000] };
     const hz = Number(f.tickHz), range = Number(f.range);
     if (!Number.isInteger(hz) || hz < a.tickHz[0] || hz > a.tickHz[2]) e.tickHz = t('host.err.tick', { min: a.tickHz[0], max: a.tickHz[2] });
     if (!Number.isInteger(range) || range < a.range[0] || range > a.range[2]) e.range = t('host.err.range', { min: a.range[0], max: a.range[2] });
@@ -1910,7 +1910,7 @@
       if (tg.closest('#h-play')) { const h = st.info.hosting; if (waitForGame(null) || mustConfirm(`127.0.0.1:${h.port}`, h.name)) return; return send({ cmd: 'play', launcherLanguage: pickLang(I18N.pref), id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
       if (tg.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; tg.closest('#h-showpw').textContent = t(i.type === 'password' ? 'host.password.show' : 'host.password.hide'); return; }
       if (tg.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
-      if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
+      if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 60, 128], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
       if (tg.closest('#h-spreset')) { (f.defaultSpawn || '').split(',').forEach((v, i) => { $(`#h-sp${i}`).value = v.trim(); }); return; }
       const lan = tg.closest('[data-lan]'); if (lan) { readHost(); f.errors = {}; f.lan = lan.dataset.lan === '1'; return drawHost(); }
       const add = tg.closest('[data-add]'); if (add) { f.ensure.push(add.dataset.add); return drawEnsure(); }
@@ -2281,7 +2281,7 @@
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
         resdir: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\resources', available: ['chat', 'hello', 'pma-voice', 'spawnmanager'],
-        tickHz: 20, range: 300, advanced: { tickHz: [10, 20, 30], range: [50, 300, 1000] } },
+        tickHz: 60, range: 300, advanced: { tickHz: [10, 60, 128], range: [50, 300, 1000] } },
       hosting: null, publicList: d.publicList, clientVersion: d.current,
       servers: d.servers.map((x) => ({ ...x, otherVersion: !!x.version && !sameVer(x.version, d.current) })).filter((x) => x.fav || x.manual || x.public || x.recent || x.local || x.lan) });
   }

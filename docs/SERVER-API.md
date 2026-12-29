@@ -86,7 +86,7 @@ export 'openMenu'
 |---|---|---|---|
 | `CreateThread(fn)` / `Citizen.CreateThread(fn)` | `fn: function` | — | Runs coroutine immediately until its first `Wait` or return. |
 | `CreateThreadNow(fn)` / `Citizen.CreateThreadNow(fn)` | `fn: function` | — | Runs immediately (alias of `CreateThread`). |
-| `Wait(ms)` / `Citizen.Wait(ms)` | `ms: number` (**ms**) | — | Yields coroutine for at least `ms` milliseconds (`0` = next tick). Must be called inside a thread. |
+| `Wait(ms)` / `Citizen.Wait(ms)` | `ms: number` (**ms**) | — | Yields coroutine for at least `ms` milliseconds (`0`: the scripts' next turn; on the server they have 20 a second, whatever `vimp_tick_hz`). Must be called inside a thread. |
 | `SetTimeout(ms, fn)` / `Citizen.SetTimeout(ms, fn)` | `ms: number` (**ms**), `fn: function` | `timerId: integer` | Schedules one-shot callback in a new coroutine. |
 | `ClearTimeout(timerId)` / `Citizen.ClearTimeout(timerId)` | `timerId: integer` | — | Cancels a pending timeout. |
 | `promise.new()` | — | `promise` | Methods: `p:resolve(v)`, `p:reject(err)`, `p:next(fn)`. |
@@ -731,14 +731,13 @@ only the players near it get them all. Once a minute the console says how many p
   each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
   the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.
 - Above 60, lower `vimp_delay_ms` too (60, say), or the others are still drawn as late as at 20 Hz.
-  `vimp_tick_hz` need not follow: poses go on as they come.
+  A pose leaves with the next tick (`vimp_tick_hz`), whatever its rate.
 
 ### Networking, transport, rate limits & logging
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_tick_hz` | `20` | **Hz** (`10..128`) | Server snapshot tick rate. |
-| `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
+| `vimp_tick_hz` | `60` | **Hz** (`10..128`) | The server's tick: the poses of players, vehicles and people it had since the last one leave with it, for whoever sees them. Shots, seats and other events leave at once. |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
 | `vimp_threads_send` | a quarter of the machine's, `1..4` | threads (`1..32`) | Threads that send datagrams ([SERVER-THREADS.md](SERVER-THREADS.md)). |
 | `vimp_threads_streamer` | a quarter of the machine's, `1..4` | threads (`1..32`) | Threads that work out each tick who sees what. |

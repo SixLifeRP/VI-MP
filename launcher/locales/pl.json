@@ -279,7 +279,7 @@
   "host.adv": "Zaawansowane",
   "host.adv.defaults": "Domyślne",
   "host.tick": "Częstotliwość (tick rate)",
-  "host.tick.hint": "vimp_tick_hz, od {min} do {max}; domyślnie {def}. Ile razy na sekundę serwer wysyła wszystkim pozycje pozostałych. Gracze wysyłają swoją pozycję 20 razy na sekundę, więc powyżej 20 zysk jest mały, a wysyłanie danych większe; poniżej 20 inni poruszają się mniej płynnie.",
+  "host.tick.hint": "vimp_tick_hz, od {min} do {max}; domyślnie {def}. Ile razy na sekundę serwer wysyła wszystkim pozycje pozostałych. Zmniejsz, jeśli ten komputer nie nadąża; poniżej 30 inni są pokazywani trochę później i poruszają się mniej płynnie.",
   "host.range": "Zasięg",
   "host.range.hint": "vimp_range, od {min} do {max} metrów; domyślnie {def}. Gracze widzą siebie (i swoje auta) w tym zasięgu, a przestają po przekroczeniu go o 50 m. Większy: widać z dalszej odległości, ale serwer więcej wysyła.",
   "host.res.missing": "nie ma w folderze",

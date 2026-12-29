@@ -230,7 +230,7 @@
   "host.adv": "Avanzado",
   "host.adv.defaults": "Por defecto",
   "host.tick": "Tick rate",
-  "host.tick.hint": "vimp_tick_hz, de {min} a {max}; por defecto {def}. Cuántas veces por segundo el servidor le manda a cada uno dónde están los demás. Los jugadores envían su posición 20 veces por segundo, así que sobre 20 se gana poco y se sube más; bajo 20 los demás se mueven menos fluido.",
+  "host.tick.hint": "vimp_tick_hz, de {min} a {max}; por defecto {def}. Cuántas veces por segundo el servidor le manda a cada uno dónde están los demás. Bájalo si este PC no da abasto; por debajo de 30, los demás se ven un poco más tarde y se mueven menos fluido.",
   "host.range": "Alcance",
   "host.range.hint": "vimp_range, de {min} a {max} metros; por defecto {def}. Los jugadores se ven (y ven sus autos) dentro de esta distancia, y dejan de verse pasado eso más 50 m. Más grande: se ven desde más lejos, más subida para el servidor.",
   "host.res.missing": "no está en la carpeta",

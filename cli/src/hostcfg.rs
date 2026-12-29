@@ -22,7 +22,7 @@ pub struct HostCfg {
     pub password: String,
     /// x,y,z[,heading]
     pub spawn: String,
-    /// vimp_tick_hz: snapshots a second (Advanced).
+    /// vimp_tick_hz: ticks a second (Advanced).
     pub tick_hz: u16,
     /// vimp_range: metres within which players see each other (Advanced).
     pub range: u32,

@@ -223,7 +223,7 @@
   "host.adv": "Erweitert",
   "host.adv.defaults": "Standardwerte",
   "host.tick": "Tickrate",
-  "host.tick.hint": "vimp_tick_hz, {min} bis {max}; Standard {def}. Wie oft pro Sekunde der Server allen sagt, wo die anderen sind. Spieler senden ihre eigene Position 20-mal pro Sekunde, also bringt mehr als 20 wenig und kostet mehr Upload; unter 20 bewegen sich die anderen weniger flüssig.",
+  "host.tick.hint": "vimp_tick_hz, {min} bis {max}; Standard {def}. Wie oft pro Sekunde der Server allen sagt, wo die anderen sind. Senke den Wert, wenn dieser PC nicht mitkommt; unter 30 werden die anderen etwas später und weniger flüssig angezeigt.",
   "host.range": "Reichweite",
   "host.range.hint": "vimp_range, {min} bis {max} Meter; Standard {def}. Spieler sehen sich (und ihre Autos) innerhalb dieser Entfernung und nicht mehr ab dieser plus 50 m. Größer: von weiter weg sichtbar, mehr Upload für den Server.",
   "host.res.missing": "nicht im Ordner",
