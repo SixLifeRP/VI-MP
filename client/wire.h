@@ -469,9 +469,19 @@ struct QuantDecoder {
 // 32767 ahead of the last it has of that same node (newer16 in proto/src/lib.rs). With one count for all of them, a node
 // that had been quiet while the others went 32768 times (an hour of aiming, two of looking round) was dropped from then
 // on, until the count had gone all the way round: a health that fell or a death that nobody was ever told of.
+// An entity handed to us goes on from what its last owner said (heard): counted from 1 again, the server took nothing of
+// ours for a person (its health, its death) until our count had passed theirs.
 struct NodeVersions {
     std::map<uint32_t, uint16_t> last;  // net << 8 | node
-    uint16_t next(uint16_t net, uint8_t node) { return ++last[static_cast<uint32_t>(net) << 8 | node]; }
+    static uint32_t key(uint16_t net, uint8_t node) { return static_cast<uint32_t>(net) << 8 | node; }
+    uint16_t next(uint16_t net, uint8_t node) { return ++last[key(net, node)]; }
+    // A NODE the server sent us, of anyone's entity.
+    void heard(uint16_t net, uint8_t node, uint16_t version) {
+        auto [it, first] = last.try_emplace(key(net, node), version);
+        if (!first && static_cast<int16_t>(static_cast<uint16_t>(version - it->second)) > 0) it->second = version;
+    }
+    // The entity is gone, or told anew (its nodes follow): its number may be another's now.
+    void forget(uint16_t net) { last.erase(last.lower_bound(key(net, 0)), last.upper_bound(key(net, 255))); }
 };
 
 // The reliable channel (proto/src/lib.rs, RelSend and RelRecv): items numbered from 1, sent

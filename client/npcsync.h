@@ -63,8 +63,6 @@ struct Mine {
     int slower = 1;       // its poses go this many times slower: how far every other player is (npcowner::slower)
     int sentHealth = INT32_MIN;  // the HEALTH node last sent
     uint64_t healthAt = 0;
-    uint16_t version[16] = {};   // each node's own version: our health traffic does not move pushNode's one counter
-                                 // (shared by every node of ours; u16, compared with wraparound on the server)
     uint32_t outfitFold = 0;     // the clothes list last sent (0: none yet)
     std::vector<uint8_t> refsSent;  // the outfit asset references last sent (NODE_OUTFIT_REF; empty: none)
     uint64_t outfitAt = 0;       // when to read its clothes next
@@ -169,16 +167,8 @@ bool yieldsAt(float x, float y, float z) {
 // Whether all the street around us is another game's to fill: ours makes nobody (population.h).
 bool yieldsAround() { return active() && npcowner::yieldsAround(g_myId, g.myPos, g.others, radius()); }
 
-// A node of one of our people, versioned per person and node (see Mine::version).
-void node(Mine& m, uint8_t kind, const std::vector<uint8_t>& data) {
-    Item it;
-    it.kind = ITEM_NODE;
-    it.net = m.net;
-    it.node = kind;
-    it.version = ++m.version[kind & 15];
-    it.data = data;
-    g_relSend.push(it);
-}
+// A node of one of our people. One handed to us goes on from its last owner's versions (NodeVersions::heard).
+void node(Mine& m, uint8_t kind, const std::vector<uint8_t>& data) { pushNode(m.net, kind, data); }
 
 void gone(uint16_t net) {
     if (!net) return;
@@ -299,6 +289,8 @@ bool onOwner(uint16_t net, uint16_t owner) {
             return true;
         }
     }
+    // From one other player to another: whose it is tells who makes the people of a place (lookAtSharers).
+    if (auto f = g_remotes.find(net); f != g_remotes.end() && f->second.kind == ENTITY_PED) f->second.owner = owner;
     return false;
 }
 

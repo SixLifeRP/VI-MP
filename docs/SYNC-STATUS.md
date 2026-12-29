@@ -158,7 +158,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 |---|---|---|---|---|
 | N1 | Pedestrians walking near a player | Off | With the server's `vimp_worldsync` on (off by default: no people, or each player's own). Up to 24 each, `vimp_npc_dense` percent of the game's usual number. Not tested with two people since it came back | 75 |
 | N2 | Two players on the same street, both games made people | Off | With `vimp_worldsync` on: one game makes the people where two players meet (the lower id); the other removes its own and shows those copies | 70 |
-| N3 | The owner walks away or leaves | Off | | 75 |
+| N3 | The owner walks away or leaves | Off | With `vimp_worldsync` and `vimp_npc_handover` on, the nearest player whose game has the person takes it. The server used to drop what the new owner said of it (its health, its death, its weapon) until it had said as much as the last owner; it is now heard at once. Tested with simulated players, not yet seen in the game | 75 |
 | N4 | An NPC in a scenario (sitting, smoking, on the phone) | Off | | 75 |
 | N5 | An NPC reacts to a player (flinch, hands up, flee, cower) | Off | A person hit in another game runs from who hit them: before, one sitting, leaning or chatting went on as if nothing had happened. Seen in the game (24-12) with a bot: 5 of 5 near our player got up and ran. Further than some 30 m from the player whose game has them, people stand still and do not react. Animals, and people armed or already fighting, only flinch. How another player sees them run was not looked at | 75 |
 | N6 | A player shoots or hits an NPC | Done | | 100 |

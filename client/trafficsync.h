@@ -28,7 +28,6 @@ struct SharedVeh {
     // Its last pose sent, for its velocity (as a player's car is sent).
     float prev[3] = {};
     uint64_t prevT = 0;
-    uint16_t version = 0;
 };
 
 struct State {
@@ -439,13 +438,7 @@ inline void step(Ped me, uint64_t now) {
             if (anim::parkedCarDriven(hasDriver, speed)) {
                 sv.kind = TRAFFIC_DRIVEN;
                 sv.nextMove = 0;
-                Item tm;
-                tm.kind = ITEM_NODE;
-                tm.net = sv.net;
-                tm.node = NODE_TRAFFIC;
-                tm.version = ++sv.version;
-                tm.data = {sv.kind, 0, 0};
-                g_relSend.push(tm);
+                pushNode(sv.net, NODE_TRAFFIC, {sv.kind, 0, 0});
                 ++g.parkedDriven;
                 logf("traffic: parked car %u is driven now (%s, %.1f m/s): its poses go at the driven rate", sv.net,
                      hasDriver ? "a driver in it" : "no driver", speed);
@@ -455,21 +448,10 @@ inline void step(Ped me, uint64_t now) {
         if (!syncrates::due(sv.nextMove, now, every)) continue;
         sv.lastMove = now;
         if (!sv.metaSent) {
-            Item app;
-            app.kind = ITEM_NODE;
-            app.net = sv.net;
-            app.node = NODE_APPEARANCE;
-            app.version = ++sv.version;
-            app.data.assign(16, 0);
-            std::memcpy(app.data.data(), &sv.model, 8);
-            g_relSend.push(app);
-            Item tm;
-            tm.kind = ITEM_NODE;
-            tm.net = sv.net;
-            tm.node = NODE_TRAFFIC;
-            tm.version = ++sv.version;
-            tm.data = {sv.kind, 0, 0};
-            g_relSend.push(tm);
+            std::vector<uint8_t> app(16, 0);
+            std::memcpy(app.data(), &sv.model, 8);
+            pushNode(sv.net, NODE_APPEARANCE, app);
+            pushNode(sv.net, NODE_TRAFFIC, {sv.kind, 0, 0});
             sv.metaSent = true;
         }
         Vector3 c = ENTITY::GET_ENTITY_COORDS(sv.ref, FALSE);

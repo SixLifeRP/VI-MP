@@ -2,6 +2,7 @@
 // one: newer than the last it has of that same node, in 16 bits (proto/src/lib.rs newer16, server/src/lib.rs on_item).
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <map>
 #include <utility>
 
@@ -50,6 +51,24 @@ int main() {
     bool round = true;
     for (int i = 0; i < 70'000; ++i) round = say(kUs, NODE_HEALTH) && round;
     CHECK(round);
+
+    // A person handed to us: what we say of it is taken at once, from wherever its last owner's count was.
+    constexpr uint16_t kPerson = 900;
+    for (uint16_t theirs : std::initializer_list<uint16_t>{1, 40, 32'767, 40'000, 65'535}) {
+        wire::NodeVersions ours;
+        Server fresh;
+        CHECK(fresh.takes(kPerson, NODE_HEALTH, theirs));
+        ours.heard(kPerson, NODE_HEALTH, theirs);
+        ours.heard(kPerson, NODE_HEALTH, static_cast<uint16_t>(theirs - 1));  // an older one changes nothing
+        CHECK(fresh.takes(kPerson, NODE_HEALTH, ours.next(kPerson, NODE_HEALTH)));
+        CHECK(ours.next(kPerson, NODE_WEAPON) == 1);  // a node nobody said yet
+        // Gone, and the number is another entity's: counted from 1 again, and nothing else's count is lost.
+        ours.heard(kPerson - 1, 255, 5);
+        ours.heard(kPerson + 1, 0, 6);
+        ours.forget(kPerson);
+        CHECK(ours.next(kPerson, NODE_HEALTH) == 1);
+        CHECK(ours.next(kPerson - 1, 255) == 6 && ours.next(kPerson + 1, 0) == 7);
+    }
 
     std::printf("nodeversions_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

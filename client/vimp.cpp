@@ -1731,8 +1731,7 @@ ClockSync g_clock;
 uint64_t g_sentModel = 0;   // the model our appearance node last said (0: say it again)
 uint64_t g_heldItem = 0;    // what our WEAPON node says we hold (its item hash, 0 none): gearsync.h reads it
 NodeVersions g_nodeVersions;
-// A vehicle's CONTROLS node has its own count: after a hand-over the new driver's has to be newer than the last
-// driver's, and g_nodeVersions counts only our own.
+// A vehicle's CONTROLS node has its own count, as FUEL, TOW and VEHSTATE have theirs.
 std::map<uint16_t, uint16_t> g_controlsVersion;
 int32_t g_sentVeh = -1;            // the VEHICLE node last sent: net << 8 | seat (-1: send again)
 uint64_t g_sentWeapon = ~0ull;     // weapon | aiming << 63
@@ -2847,6 +2846,7 @@ void onItem(const Item& it, uint64_t now) {
     switch (it.kind) {
     case ITEM_ENTITY: {
         g_netOwner[it.net] = it.owner;
+        g_nodeVersions.forget(it.net);  // its nodes follow
         tuningsync::introduce(it.net, it.entityKind == ENTITY_VEHICLE);
         deformationsync::introduce(it.net, it.entityKind == ENTITY_VEHICLE);
         vsync::forget(it.net);
@@ -2928,6 +2928,7 @@ void onItem(const Item& it, uint64_t now) {
                 if (mv.net == it.net) mv.deleted = true;
         g_vehInfo.erase(it.net);
         g_netOwner.erase(it.net);
+        g_nodeVersions.forget(it.net);
         platesync::forget(it.net);
         tuningsync::introduce(it.net, false);
         deformationsync::introduce(it.net, false);
@@ -2966,6 +2967,7 @@ void onItem(const Item& it, uint64_t now) {
         break;
     }
     case ITEM_NODE: {
+        g_nodeVersions.heard(it.net, it.node, it.version);
         if (it.node == NODE_PLATE) {
             platesync::onNode(it.net, it.version, it.data);
             break;
