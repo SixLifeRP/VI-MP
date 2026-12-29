@@ -2380,8 +2380,10 @@ int propTest() {
         std::printf("%s\n", line);
         if (std::strstr(line, "script error")) ++g_errors;
     };
-    env.askObject = [](uint64_t model, float x, float y, float z, bool dynamic, bool shared) {
-        if (model != 0x10B562DEC1E138AAull || x != 1.0f || y != 2.0f || z != 3.0f) ++g_errors;
+    static std::string propsStopped;
+    env.objectsResourceStopped = [](const std::string& res) { propsStopped += res + ";"; };
+    env.askObject = [](const std::string& res, uint64_t model, float x, float y, float z, bool dynamic, bool shared) {
+        if (res != "props" || model != 0x10B562DEC1E138AAull || x != 1.0f || y != 2.0f || z != 3.0f) ++g_errors;
         g_propAsks.push_back({dynamic, shared});
         return static_cast<int>(g_propAsks.size());
     };
@@ -2417,6 +2419,11 @@ int propTest() {
     for (int i = 0; i < 20; ++i) scripts::tick();
     if (g_propAsks != std::vector<std::pair<bool, bool>>{{false, false}, {false, true}, {true, false}, {true, true}, {false, true}, {false, false}, {false, false}}) {
         std::printf("FAIL: %zu props asked for, or not with the right flags\n", g_propAsks.size());
+        ++g_errors;
+    }
+    scripts::onBlob(5, std::vector<uint8_t>{'p', 'r', 'o', 'p', 's'});  // stop
+    if (propsStopped != "props;") {
+        std::printf("FAIL: the props it still waited for were not given up when it stopped (%s)\n", propsStopped.c_str());
         ++g_errors;
     }
     // What the script attached, with the arguments the game got (propsync.h tells the other players).

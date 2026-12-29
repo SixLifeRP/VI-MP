@@ -121,6 +121,7 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 #include <MinHook.h>
 #include "mapper.h"
 #include "scriptpeds.h"
+#include "scriptspawn.h"
 #include "scriptvehiclejobs.h"
 #include "nui.h"
 #include "nui_surface.h"
@@ -7957,27 +7958,72 @@ void carStep(Ped me) {
     logf("car command: 0x%016llX made in %llu ms, we drive it", (unsigned long long)model, (unsigned long long)(nowMs() - t0));
 }
 
-// CreateVehicle from a resource is made on the spawn worker's fiber. A resource
-// owns its pending ticket and any ready result it hasn't taken yet. Delivered
+// What resources create goes through scriptspawn.h's queues: several are made at once, and nothing of it waits, so both
+// passes run in our own (scriptSpawnFinish before the scripts', scriptSpawnBegin after them).
+// One model of a job: `isKind` says whether there is such a model of the kind asked for (looked at when it is asked for).
+scriptspawn::Model scriptModel(uint64_t model, bool ask, bool (*isKind)(uint64_t, bool&)) {
+    if (ask) {
+        bool kind = false;
+        if (!isKind(model, kind) || !kind) return scriptspawn::Model::none;
+    }
+    if (g_modelNativesBroken) return scriptspawn::Model::in;  // the game loads it as it creates
+    bool in = false;
+    if (guardedHasModel(model, in)) {
+        if (in) return scriptspawn::Model::in;
+        if (!ask || guardedRequestModel(model)) return scriptspawn::Model::loading;
+    }
+    g_modelNativesBroken = true;
+    logf("scripts: the model natives failed; creating without waiting for the model from now on");
+    return scriptspawn::Model::in;
+}
+uint32_t guardedSpawnBegin(vimp::gamehost::SpawnKind kind, uint64_t model, Vector3 pos, float heading) {
+    __try {
+        return vimp::gamehost::spawn_begin({kind, model, {pos.x, pos.y, pos.z, pos._w}, heading});
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+scriptspawn::Making scriptSpawnPoll(uint32_t handle, Entity& out) {
+    vimp::gamehost::EntityRef made{};
+    switch (vimp::gamehost::spawn_poll(handle, made)) {
+    case vimp::gamehost::SpawnState::making: return scriptspawn::Making::going;
+    case vimp::gamehost::SpawnState::refused: return scriptspawn::Making::refused;
+    case vimp::gamehost::SpawnState::made: break;
+    }
+    out = Entity{made.first, made.second};
+    return scriptspawn::Making::made;
+}
+// A script that asks for too many does so in a loop: once a second is enough to say it.
+void scriptSpawnRefused(const char* what, const std::string& res, const char* why) {
+    static uint64_t last = 0;
+    static int more = 0;
+    const uint64_t now = nowMs();
+    if (last && now - last < 1000) { ++more; return; }
+    logf("script %s: %s gets no more: %s (%d refused since the last line)", what, res.c_str(), why, more);
+    last = now;
+    more = 0;
+}
+
+// CreateVehicle and CreatePed. A resource owns its pending ticket and any ready result it hasn't taken yet. Delivered
 // cars are unchanged: once a player sits in one it can be shared normally.
 struct ScriptCar {
     int ticket = 0;
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
-    int state = 0;  // CreatePed only: 1 made, -1 refused.
-    Vehicle out{};
     bool ped = false;
 };
-std::deque<ScriptCar> g_scriptCars;
-std::map<int, ScriptCar> g_scriptPedsDone;
+scriptspawn::Queue<ScriptCar, Entity> g_scriptCars(kModelWaitMs);
+std::map<int, Entity> g_scriptPedsDone;  // no entity: refused
 scriptvehiclejobs::Registry<Vehicle> g_scriptVehicleJobs;
 scriptpeds::Registry<Entity> g_scriptPeds;
 int g_scriptCarTicket = 0;
-int g_scriptCarMaking = 0;
 
 int queueScriptCar(const std::string& res, uint64_t model, float x, float y, float z, float heading, bool ped) {
-    if (g_scriptCars.size() > 8 || g_scriptCarTicket == INT_MAX) return 0;
+    if (g_scriptCarTicket == INT_MAX) return 0;
+    if (!ped)
+        if (const char* why = g_scriptVehicleJobs.refused(res)) {
+            scriptSpawnRefused("car", res, why);
+            return 0;
+        }
     ScriptCar c;
     c.ticket = ++g_scriptCarTicket;
     c.model = model;
@@ -7985,7 +8031,7 @@ int queueScriptCar(const std::string& res, uint64_t model, float x, float y, flo
     c.heading = heading;
     c.ped = ped;
     if (!ped && !g_scriptVehicleJobs.ask(c.ticket, res)) return 0;
-    g_scriptCars.push_back(c);
+    g_scriptCars.ask(c, nowMs());
     return c.ticket;
 }
 
@@ -8000,19 +8046,14 @@ int scriptCarResult(const std::string& res, int ticket, Entity* out, bool consum
     case scriptvehiclejobs::Poll::OtherResource: return -1;
     case scriptvehiclejobs::Poll::Missing: break;
     }
-    // Peds use the same worker but retain their existing resource-owned lifetime.
+    // Peds use the same queue but retain their existing resource-owned lifetime.
     auto f = g_scriptPedsDone.find(ticket);
     if (f != g_scriptPedsDone.end()) {
-        *out = f->second.out;
-        int state = f->second.state;
+        *out = f->second;
         g_scriptPedsDone.erase(f);
-        return state;
+        return out->valid() ? 1 : -1;
     }
-    if (!g_scriptPeds.wanted(ticket)) return -1;
-    if (ticket == g_scriptCarMaking) return 0;
-    for (const auto& c : g_scriptCars)
-        if (c.ped && c.ticket == ticket) return 0;
-    return -1;
+    return g_scriptPeds.wanted(ticket) && g_scriptCars.has(ticket) ? 0 : -1;
 }
 
 void deleteBody(Ped p);
@@ -8020,7 +8061,7 @@ void deleteBody(Ped p);
 int askScriptPed(const std::string& res, uint64_t model, float x, float y, float z, float heading) {
     g_scriptPeds.prune([](const Entity& e) { return entity_view::exists(e) != 0; });
     if (const char* why = g_scriptPeds.refused(res)) {
-        logf("script ped: %s gets no more: %s", res.c_str(), why);
+        scriptSpawnRefused("ped", res, why);
         return 0;
     }
     int t = queueScriptCar(res, model, x, y, z, scriptpeds::heading(heading), true);
@@ -8036,37 +8077,11 @@ bool guardedPedModel(uint64_t model, bool& out) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-bool guardedSpawnPed(uint64_t model, Vector3 pos, float heading, Ped* out) {
+bool guardedVehicleModel(uint64_t model, bool& out) {
     __try {
-        return spawnGameEntity(vimp::gamehost::SpawnKind::ped, model, pos, heading, out) && out->valid();
+        out = gta::invoke<BOOL>(0xD21824F5CAB09D98ull, model) != 0;  // IS_MODEL_A_VEHICLE
+        return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
-
-void scriptPedMake(ScriptCar& c) {
-    c.state = -1;
-    if (!g_scriptPeds.wanted(c.ticket)) return;  // its resource stopped
-    const uint64_t t0 = nowMs();
-    bool pedModel = false;
-    Ped p{};
-    if (!guardedPedModel(c.model, pedModel) || !pedModel)
-        logf("script ped %d: 0x%016llX is no ped model", c.ticket, (unsigned long long)c.model);
-    else if (waitModel(c.model, "script ped", [] { return !g_scriptPeds.wanted(g_scriptCarMaking); })) {
-        if (guardedSpawnPed(c.model, c.pos, c.heading, &p)) {
-            ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
-            if (!g_scriptPeds.made(c.ticket, p)) {
-                deleteBody(p);
-                logf("script ped %d: made after its resource stopped; deleted", c.ticket);
-                return;
-            }
-            ENTITY::SET_ENTITY_VISIBLE(p, TRUE);  // the game makes it unseen
-            c.out = p;
-            c.state = 1;
-            logf("script ped %d: 0x%016llX made in %llu ms", c.ticket, (unsigned long long)c.model, (unsigned long long)(nowMs() - t0));
-            return;
-        }
-        logf("script ped %d: spawnPed 0x%016llX refused", c.ticket, (unsigned long long)c.model);
-    }
-    g_scriptPeds.failed(c.ticket);
 }
 
 bool deleteScriptPed(Entity ped) {
@@ -8135,47 +8150,59 @@ void deleteCar(Vehicle v) {
 
 void scriptVehicleJobsStopped(const std::string& res) {
     for (const auto& v : g_scriptVehicleJobs.stop(res)) deleteAbandonedScriptVehicle(v);
-    g_scriptCars.erase(std::remove_if(g_scriptCars.begin(), g_scriptCars.end(), [](const ScriptCar& c) {
-        return !c.ped && !g_scriptVehicleJobs.wanted(c.ticket);
-    }), g_scriptCars.end());
 }
 
-void scriptCarStep() {
-    for (const auto& v : g_scriptVehicleJobs.expireReady(nowMs())) deleteAbandonedScriptVehicle(v);
-    if (g_scriptCars.empty() || (!g_scriptCars.front().ped && !newcars::room("a resource's car"))) return;
-    ScriptCar c = g_scriptCars.front();
-    g_scriptCars.pop_front();
-    g_scriptCarMaking = c.ticket;
-    uint64_t t0 = nowMs();
-    if (c.ped) {
-        scriptPedMake(c);
-        g_scriptPedsDone[c.ticket] = c;
-        while (g_scriptPedsDone.size() > 32) g_scriptPedsDone.erase(g_scriptPedsDone.begin());
-    } else if (g_scriptVehicleJobs.wanted(c.ticket)) {
-        if (!gta::invoke<BOOL>(0xD21824F5CAB09D98ull, c.model)) {  // IS_MODEL_A_VEHICLE
-            logf("script car %d: 0x%016llX is no vehicle model", c.ticket, (unsigned long long)c.model);
-            g_scriptVehicleJobs.failed(c.ticket);
-        } else if (spawnGameEntity(vimp::gamehost::SpawnKind::vehicle, c.model, c.pos, c.heading, &c.out) && c.out.valid()) {
-            newcars::made(c.out);
-            if (g_scriptVehicleJobs.complete(c.ticket, c.out, nowMs())) {
-                ENTITY::SET_ENTITY_AS_MISSION_ENTITY(c.out, TRUE, TRUE);
-                logf("script car %d: 0x%016llX made in %llu ms", c.ticket, (unsigned long long)c.model, (unsigned long long)(nowMs() - t0));
-            } else {
-                // The game yielded while making it; a stop or reconnect took its ticket away.
-                deleteAbandonedScriptVehicle(c.out);
-                logf("script car %d: result discarded after its resource stopped", c.ticket);
-            }
-        } else {
-            logf("script car %d: spawnVehicle 0x%016llX refused", c.ticket, (unsigned long long)c.model);
-            g_scriptVehicleJobs.failed(c.ticket);
-        }
+// What the queue asks of the game for cars and people.
+struct ScriptCarGame {
+    int hasRoom = -1;  // for cars, looked up once a pass
+    bool wanted(const ScriptCar& c) const { return c.ped ? g_scriptPeds.wanted(c.ticket) : g_scriptVehicleJobs.wanted(c.ticket); }
+    scriptspawn::Model model(const ScriptCar& c, bool ask) const {
+        return scriptModel(c.model, ask, c.ped ? guardedPedModel : guardedVehicleModel);
     }
-    g_scriptCarMaking = 0;
-}
+    bool room(const ScriptCar& c) {
+        if (c.ped) return true;
+        if (hasRoom < 0) hasRoom = newcars::room("a resource's car") ? 1 : 0;
+        return hasRoom == 1;
+    }
+    uint32_t begin(const ScriptCar& c) const {
+        return guardedSpawnBegin(c.ped ? vimp::gamehost::SpawnKind::ped : vimp::gamehost::SpawnKind::vehicle, c.model, c.pos, c.heading);
+    }
+    scriptspawn::Making poll(uint32_t handle, Entity& out) const { return scriptSpawnPoll(handle, out); }
+    void abandon(uint32_t handle) const { vimp::gamehost::spawn_abandon(handle); }
+    void ended(ScriptCar& c, const Entity& e, scriptspawn::End how, uint64_t modelMs, uint64_t makeMs) const {
+        const char* what = c.ped ? "ped" : "car";
+        if (how == scriptspawn::End::made)
+            logf("script %s %d: 0x%016llX made in %llu ms (its model %llu ms)", what, c.ticket, (unsigned long long)c.model,
+                 (unsigned long long)makeMs, (unsigned long long)modelMs);
+        else
+            logf("script %s %d: 0x%016llX refused: %s (model %llu ms, making %llu ms)", what, c.ticket, (unsigned long long)c.model,
+                 scriptspawn::why(how), (unsigned long long)modelMs, (unsigned long long)makeMs);
+        if (c.ped) pedEnded(c, e, how);
+        else carEnded(c, e, how);
+    }
+    static void carEnded(const ScriptCar& c, Vehicle v, scriptspawn::End how) {
+        if (how != scriptspawn::End::made) return g_scriptVehicleJobs.failed(c.ticket);
+        newcars::made(v);
+        if (g_scriptVehicleJobs.complete(c.ticket, v, nowMs())) ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
+        else deleteAbandonedScriptVehicle(v);
+    }
+    static void pedEnded(const ScriptCar& c, Ped p, scriptspawn::End how) {
+        Entity result{};
+        if (how != scriptspawn::End::made) g_scriptPeds.failed(c.ticket);
+        else {
+            ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
+            if (!g_scriptPeds.made(c.ticket, p)) return deleteBody(p);
+            ENTITY::SET_ENTITY_VISIBLE(p, TRUE);  // the game makes it unseen
+            result = p;
+        }
+        g_scriptPedsDone[c.ticket] = result;
+        while (g_scriptPedsDone.size() > scriptpeds::kInAll) g_scriptPedsDone.erase(g_scriptPedsDone.begin());
+    }
+};
 
 // ---- props: CreateObject from resources, and the map files of resources (mapper.h) -----------------------------
-// spawnObject waits frames, as spawnVehicle does, so props are made on fibers of their own: a resource's
-// CreateObject on spawnWorker's (in the order asked, the script waiting for its ticket), a map's on mapWorker's.
+// A resource's CreateObject goes through a queue of its own (scriptspawn.h; the script waits for its ticket). A map's
+// props are made one by one on mapWorker's fiber, where spawnObject waits frames.
 // Angles are radians for SET_ENTITY_ROTATION in this build (order 2), as IMZ Map Editor found; map files keep degrees.
 constexpr uint64_t kCreateModelHideExcludingScriptObjects = 0x65554E822EC9F6F5ull;  // (pos, radius, model, bool)
 constexpr uint64_t kRemoveModelHide = 0x8909DEC5C0C7567Aull;                         // (pos, radius, model, bool)
@@ -8240,19 +8267,27 @@ int propModelState(uint64_t model) {
 
 struct ScriptProp {
     int ticket = 0;
+    std::string resource;  // empty: the client's own (a stand-in, another player's prop)
     mapper::Item item;
     bool shared = false;  // the other players see it too (propsync.h)
-    int state = 0;  // 0 asked, 1 made, -1 refused
-    Object out{};
-    uint64_t since = 0;
 };
-std::deque<ScriptProp> g_scriptProps;
-std::map<int, ScriptProp> g_scriptPropsDone;
-int g_scriptPropTicket = 0, g_scriptPropMaking = 0;
+constexpr size_t kPropsWaiting = 64;
+scriptspawn::Queue<ScriptProp, Object> g_scriptProps(10000);
+struct ScriptPropDone {
+    Object out{};  // no entity: refused
+    std::string resource;
+};
+std::map<int, ScriptPropDone> g_scriptPropsDone;
+int g_scriptPropTicket = 0;
 
-int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic, bool shared) {
-    if (g_scriptProps.size() > 32 || !model) return 0;
+int askScriptProp(const std::string& res, uint64_t model, float x, float y, float z, bool dynamic, bool shared) {
+    if (!model) return 0;
+    if (g_scriptProps.size() >= kPropsWaiting) {
+        scriptSpawnRefused("prop", res, "as many as may be are being made already");
+        return 0;
+    }
     ScriptProp p;
+    p.resource = res;
     p.ticket = ++g_scriptPropTicket;
     p.item.model = model;
     p.item.pos[0] = x;
@@ -8261,14 +8296,14 @@ int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic, bool 
     p.item.frozen = !dynamic;
     p.shared = shared;
     p.item.invincible = false;
-    g_scriptProps.push_back(p);
+    g_scriptProps.ask(p, nowMs());
     return p.ticket;
 }
 
 // A thrown projectile's stand-in (polishsync.h, C9 and C10): made as a script prop with no collision, frozen (it is
 // put on its curve every frame) and invincible.
 int askStandIn(uint64_t model, const float pos[3]) {
-    if (g_scriptProps.size() > 32 || !model) return 0;
+    if (g_scriptProps.size() >= kPropsWaiting || !model) return 0;
     ScriptProp p;
     p.ticket = ++g_scriptPropTicket;
     p.item.model = model;
@@ -8278,7 +8313,7 @@ int askStandIn(uint64_t model, const float pos[3]) {
     p.item.frozen = true;
     p.item.collision = false;
     p.item.invincible = true;
-    g_scriptProps.push_back(p);
+    g_scriptProps.ask(p, nowMs());
     return p.ticket;
 }
 
@@ -8286,7 +8321,7 @@ int askStandIn(uint64_t model, const float pos[3]) {
 // radians), solid (not one that something holds: it is made where its holder stands), and nothing here breaks it.
 std::vector<scripts::Env::Networked> networkedEntities();
 int askSharedProp(uint64_t model, const float pos[3], const float rot[3], bool solid) {
-    if (g_scriptProps.size() > 32 || !model) return 0;
+    if (g_scriptProps.size() >= kPropsWaiting || !model) return 0;
     ScriptProp p;
     p.ticket = ++g_scriptPropTicket;
     p.item.model = model;
@@ -8297,52 +8332,84 @@ int askSharedProp(uint64_t model, const float pos[3], const float rot[3], bool s
     p.item.frozen = true;
     p.item.collision = solid;
     p.item.invincible = true;
-    g_scriptProps.push_back(p);
+    g_scriptProps.ask(p, nowMs());
     return p.ticket;
 }
 
 int scriptPropResult(int ticket, Entity* out) {
     auto f = g_scriptPropsDone.find(ticket);
-    if (f == g_scriptPropsDone.end()) {
-        if (ticket == g_scriptPropMaking) return 0;
-        for (auto& p : g_scriptProps)
-            if (p.ticket == ticket) return 0;
-        return -1;
-    }
+    if (f == g_scriptPropsDone.end()) return g_scriptProps.has(ticket) ? 0 : -1;
     *out = f->second.out;
-    int st = f->second.state;
     g_scriptPropsDone.erase(f);
-    return st;
+    return out->valid() ? 1 : -1;
 }
 
 #include "propsync.h"
 
-void scriptPropStep() {
-    if (g_scriptProps.empty()) return;
-    ScriptProp p = g_scriptProps.front();
-    g_scriptProps.pop_front();
-    g_scriptPropMaking = p.ticket;
-    const uint64_t t0 = nowMs();
-    int m = propModelState(p.item.model);
-    while (m == 0 && nowMs() - t0 < 10000) {
-        vimp::gamehost::yield_script(0);
-        m = propModelState(p.item.model);
+struct ScriptPropGame {
+    bool wanted(const ScriptProp&) const { return true; }
+    scriptspawn::Model model(const ScriptProp& p, bool ask) const { return scriptModel(p.item.model, ask, guardedModelValid); }
+    bool room(const ScriptProp&) const { return true; }
+    uint32_t begin(const ScriptProp& p) const {
+        return guardedSpawnBegin(vimp::gamehost::SpawnKind::object, p.item.model, vec(p.item.pos[0], p.item.pos[1], p.item.pos[2]), 0.0f);
     }
-    if (m <= 0) {
-        logf("script prop %d: model 0x%016llX %s", p.ticket, (unsigned long long)p.item.model, m < 0 ? "is no model" : "did not load in 10 s");
-        p.state = -1;
-    } else if (guardedSpawnObject(p.item.model, vec(p.item.pos[0], p.item.pos[1], p.item.pos[2]), &p.out)) {
-        settleProp(p.out, p.item);
-        p.state = 1;
-        if (p.shared) propsync::made(p.out, p.item.model, p.ticket);
-        logf("script prop %d: 0x%016llX made in %llu ms", p.ticket, (unsigned long long)p.item.model, (unsigned long long)(nowMs() - t0));
-    } else {
-        logf("script prop %d: spawnObject 0x%016llX refused", p.ticket, (unsigned long long)p.item.model);
-        p.state = -1;
+    scriptspawn::Making poll(uint32_t handle, Object& out) const { return scriptSpawnPoll(handle, out); }
+    void abandon(uint32_t handle) const { vimp::gamehost::spawn_abandon(handle); }
+    void ended(ScriptProp& p, const Object& o, scriptspawn::End how, uint64_t modelMs, uint64_t makeMs) const {
+        if (how == scriptspawn::End::made) {
+            settleProp(o, p.item);
+            if (p.shared) propsync::made(o, p.item.model, p.ticket);
+            logf("script prop %d: 0x%016llX made in %llu ms (its model %llu ms)", p.ticket, (unsigned long long)p.item.model,
+                 (unsigned long long)makeMs, (unsigned long long)modelMs);
+        } else {
+            logf("script prop %d: 0x%016llX refused: %s (model %llu ms, making %llu ms)", p.ticket, (unsigned long long)p.item.model,
+                 scriptspawn::why(how), (unsigned long long)modelMs, (unsigned long long)makeMs);
+        }
+        g_scriptPropsDone[p.ticket] = {how == scriptspawn::End::made ? o : Object{}, p.resource};
+        while (g_scriptPropsDone.size() > 256) g_scriptPropsDone.erase(g_scriptPropsDone.begin());
     }
-    g_scriptPropsDone[p.ticket] = p;
-    g_scriptPropMaking = 0;
-    while (g_scriptPropsDone.size() > 64) g_scriptPropsDone.erase(g_scriptPropsDone.begin());
+};
+
+// A resource that stopped takes the props it was still waiting for with it: nobody else would ever delete them.
+void scriptPropsStopped(const std::string& res) {
+    ScriptPropGame props;
+    g_scriptProps.drop(props, [&](const ScriptProp& p) { return p.resource == res; });
+    for (auto it = g_scriptPropsDone.begin(); it != g_scriptPropsDone.end();) {
+        if (it->second.resource != res) { ++it; continue; }
+        if (it->second.out.valid() && entity_view::exists(it->second.out)) deleteProp(it->second.out);
+        it = g_scriptPropsDone.erase(it);
+    }
+}
+
+// One the game made after everyone had stopped waiting for it (a resource that stopped, a copy past its 300 frames):
+// nobody has it, so it goes.
+void scriptSpawnLate() {
+    vimp::gamehost::SpawnKind kind{};
+    vimp::gamehost::EntityRef made{};
+    while (vimp::gamehost::spawn_late(kind, made)) {
+        Entity e{made.first, made.second};
+        const bool there = entity_view::exists(e) != 0;
+        logf("spawn: a%s the game made too late: %s", kind == vimp::gamehost::SpawnKind::vehicle ? " car" : kind == vimp::gamehost::SpawnKind::ped ? " ped" : " prop",
+             there ? "deleted" : "gone already");
+        if (!there) continue;
+        if (kind == vimp::gamehost::SpawnKind::vehicle) deleteCar(e);
+        else if (kind == vimp::gamehost::SpawnKind::ped) deleteBody(e);
+        else deleteProp(e);
+    }
+}
+void scriptSpawnFinish() {
+    scriptSpawnLate();
+    for (const auto& v : g_scriptVehicleJobs.expireReady(nowMs())) deleteAbandonedScriptVehicle(v);
+    ScriptCarGame cars;
+    g_scriptCars.finish(cars, nowMs());
+    ScriptPropGame props;
+    g_scriptProps.finish(props, nowMs());
+}
+void scriptSpawnBegin() {
+    ScriptCarGame cars;
+    g_scriptCars.begin(cars, nowMs());
+    ScriptPropGame props;
+    g_scriptProps.begin(props, nowMs());
 }
 
 // The maps of resources: loaded when a resource starts (scripts.cpp), placed by distance on mapWorker's fiber.
@@ -8658,13 +8725,11 @@ void playerModelKeep(Ped me, uint64_t now) {
     if (ENTITY::IS_ENTITY_VISIBLE(g_storyPed)) hideBody(g_storyPed, true);
 }
 
-// The script fiber that waits frames for the game: the autotest's car, the scripts' cars and peds, and the player's own
-// model (playerModelStep). The remotes' copies have their own (spawnFiber).
+// The script fiber that waits frames for the game: the autotest's car and the player's own model (playerModelStep). The
+// remotes' copies have their own (spawnFiber), and what scripts create waits nowhere (scriptspawn.h).
 void spawnWorker() {
     while (true) {
         if (g_carAsk && g_carMe.valid()) carStep(g_carMe);
-        scriptCarStep();
-        scriptPropStep();
         playerModelStep();
         vimp::gamehost::yield_script(0);
     }
@@ -11332,6 +11397,8 @@ void tickBody() {
     ui::prepareFrame(now);
     scripts::beginDrawFrame();
     Ped me = pedread::local_ped();
+    g_step = "created";
+    scriptSpawnFinish();
     // Offline (lobby.h): the menu, the console and the badge, and nothing that touches the world.
     lobby::step(ui::worldReady(me, me.valid()), now);
     if (lobby::g_on) {
@@ -11393,6 +11460,8 @@ void tickBody() {
     g_carMe = me;  // spawnWorker makes the car
     g_step = "scripts";
     scripts::tick();
+    g_step = "creating";
+    scriptSpawnBegin();
     playerbones::tick();
     pedbody::g_peds.step(now);
     native_prompts::tick();
@@ -12081,6 +12150,7 @@ void scriptMain() {
         env.tuningPartSlot = vehicle_shop::slotOf;
         env.askObject = askScriptProp;
         env.objectResult = scriptPropResult;
+        env.objectsResourceStopped = scriptPropsStopped;
         env.attached = [](const scripts::Env::Attach& a) {
             propsync::attached(a);
             heldbysync::attached(a);
@@ -12445,7 +12515,7 @@ void scriptMain() {
         }
     }).detach();
     integrity::start(g_self, &g_keepAlive);  // scans only once a server asks (HELLO_INTEGRITY)
-    vimp::gamehost::register_script(vimp::gamehost::script_lifecycle(), g_self, spawnWorker);  // the test car and the scripts' cars, on a fiber of their own
+    vimp::gamehost::register_script(vimp::gamehost::script_lifecycle(), g_self, spawnWorker);  // the test car and our own model, on a fiber of their own
     static_assert(player_spawn::kSlots == 8, "a fiber for each slot");
     vimp::gamehost::register_script(vimp::gamehost::script_lifecycle(), g_self, spawnFiber<0>);  // the remotes' copies, one each
     vimp::gamehost::register_script(vimp::gamehost::script_lifecycle(), g_self, spawnFiber<1>);

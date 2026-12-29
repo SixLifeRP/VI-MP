@@ -95,7 +95,7 @@ C++ semantic analyser.
 | `entity_model` | A typed entity-model read; not a generic native invoker. |
 | `runtime_info` | Game build stamp; not a statement that the build is supported. |
 | `gamepad_query` | Compiled query interface; the connected device is checked separately. |
-| `entity_spawning` | Existing object, ped and vehicle creation on the script fiber; not network ownership or a liveness guarantee. |
+| `entity_spawning` | Existing object, ped and vehicle creation on the script fiber, waiting for the result, or in steps that wait nowhere (`spawn_begin`, `spawn_poll`, `spawn_abandon`, `spawn_late`); not network ownership or a liveness guarantee. |
 | `native_availability` | Existence check for an already declared native ID; not permission, safe invocation or gameplay verification. |
 | `entity_observation` | Migrated existence, coordinate, heading and speed queries; not a simulation. |
 | `vehicle_services` | Current health, unlock and frame density operations; not ownership. |

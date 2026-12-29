@@ -428,6 +428,10 @@ target_compile_options(throwsync_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(scriptpeds_test scriptpeds_test.cpp)
 target_compile_options(scriptpeds_test PRIVATE /W4 /EHsc /utf-8)
 
+# scriptspawn_test: how what resources create goes through the game, several at once (scriptspawn.h), no game.
+add_executable(scriptspawn_test scriptspawn_test.cpp)
+target_compile_options(scriptspawn_test PRIVATE /W4 /EHsc /utf-8)
+
 # npcowner_test: whose game makes the people where two players meet (npcowner.h), no game.
 add_executable(npcowner_test npcowner_test.cpp)
 target_compile_options(npcowner_test PRIVATE /W4 /EHsc /utf-8)

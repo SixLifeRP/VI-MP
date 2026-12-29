@@ -160,7 +160,7 @@ The default timeout is 5,000 ms unless the server replicates `vimp_callback_time
 
 | Function | Arguments & units | Returns | Notes |
 |---|---|---|---|
-| `CreateVehicle(model, x, y, z [, heading [, plate]])` | `model: int\|string` (**64-bit model key**), coords (**meters**, or `vector3`), `heading` (**degrees**, default `0`) | `entity` (`0` on fail) | **Must be called inside a thread** — yields until GTA VI finishes async vehicle creation. An optional plate string goes after the heading, including in the vector form. The FiveM networking boolean is still ignored. Invalid text returns 0 before creation. If the plate visual is late, waits up to about three more seconds. A model without a usable plate still returns its handle. Check with the getter. Stopping the resource cancels requests that have not returned a handle. Abandoned ready results expire after 30 s. A returned vehicle is managed by the caller as before. |
+| `CreateVehicle(model, x, y, z [, heading [, plate]])` | `model: int\|string` (**64-bit model key**, or the model's name), coords (**meters**, or `vector3`), `heading` (**radians**, default `0`) | `entity` (`0` on fail) | **Must be called inside a thread** — yields until GTA VI finishes async vehicle creation. Several threads' requests are made at the same time (see [Creating several at once](#creating-several-at-once)). At most **32** a resource and 64 in all may be waiting. For a vehicle everyone sees from the start, use the server's [`CreateVehicle`](SERVER-API.md#vehicles-and-people-made-by-the-server). An optional plate string goes after the heading, including in the vector form. The FiveM networking boolean is still ignored. Invalid text returns 0 before creation. If the plate visual is late, waits up to about three more seconds. A model without a usable plate still returns its handle. Check with the getter. Stopping the resource cancels requests that have not returned a handle. Abandoned ready results expire after 30 s. A returned vehicle is managed by the caller as before. |
 | `GetVehicleNumberPlateText(vehicle)` | local vehicle handle | `string` or `nil` | Reads the rendered vehicle's text without padding, `""` for a plate a script blanked. Unavailable for invalid handles, a missing plate or unsupported builds. |
 | `SetVehicleNumberPlateText(vehicle, text)` | local vehicle handle, 1–8 ASCII letters, digits or internal spaces, or `""` | `boolean` | Uppercases letters. `""` leaves the plate on the car without characters; for a shared vehicle that needs a server that knows blank plates. True after local readback. For a shared vehicle only its network owner can propose a change, and a server assignment takes priority. |
 | `GetVehicleSignText(vehicle)` | local vehicle handle | `string` or `nil` | The number on a police car, the game's own cars included. `nil` without one, or on an unsupported build. |
@@ -423,6 +423,24 @@ points as physics settles, so a later capture may differ from the original.
 
 A successful capture with no deformation points is a 24-byte VDF1 record. Applying that record restores
 the model's rest geometry. A failed capture returns `nil`. Keep the previous save when that happens.
+
+### Creating several at once
+
+GTA VI creates entities asynchronously, and `CreateVehicle`, `CreatePed` and `CreateObject` use that: the client asks the game
+for up to 8 vehicles and people, and 8 props, at the same time, and a model that is still loading holds up only what needs
+it. A thread that creates one after the other waits for each. Give each its own thread, and they are made together:
+
+```lua
+for i, spot in ipairs(spots) do
+    CreateThread(function()
+        cars[i] = CreateVehicle(model, spot.x, spot.y, spot.z, spot.h)
+    end)
+end
+```
+
+A model already in memory is asked for in the frame of the call. One that is not is requested first and may take from a few
+tenths of a second to several seconds; a vehicle's or a person's is waited for 60 s, a prop's 10 s. `vimp.log` says how long
+each part took (`script car 3: 0x... made in 66 ms (its model 410 ms)`), and why one was refused.
 
 ### Peds
 
@@ -822,7 +840,7 @@ end)
 | `EndFindPed(find)`, `...Vehicle`, `...Object`, `...Pickup` | `find: integer` | — | A resource has 32 open at most: the oldest one ends. |
 
 - Shared entities are the players, the vehicles someone drives or drove, and the traffic, parked cars and NPCs that VI:MP
-  shares. A vehicle from `CreateVehicle` has no id until someone drives it. Objects never have one.
+  shares. A vehicle from this side's `CreateVehicle` has no id until someone drives it (one the server makes has it from the start). Objects never have one.
 - Plates use the same network id as the car. When the vehicle is first shared, the owner reports its current plate,
   including a plate set before driving. A local write does not confirm server acceptance. An older server keeps the
   change local. The visual adapter currently checks game build 1.0.2.1 and the engine entry points before use.

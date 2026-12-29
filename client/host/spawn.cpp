@@ -108,13 +108,17 @@ uint64_t currentProgram() { return scriptProgram(); }
 
 // This program's token for a task type: its type ranges are 24-byte entries {module, ?, first token, end}, at
 // program +0x148 (count at +0x144); a module's 136-byte type records are at [module + 0x30].
+// Each of the three is kept: a search reads megabytes of records, and scripts mix cars, people and props.
 uint32_t tokenFor(uint64_t typeHash) {
-    static uint64_t cachedProgram, cachedHash;
-    static uint32_t cachedToken;
+    struct Known { uint64_t program, hash; uint32_t token; };
+    static Known known[3];
+    static size_t next;
     uint64_t prog = currentProgram(), tab = 0;
-    if (prog && prog == cachedProgram && typeHash == cachedHash) return cachedToken;
+    if (!prog) return 0;
+    for (const Known& k : known)
+        if (k.program == prog && k.hash == typeHash) return k.token;
     uint32_t count = 0;
-    if (!prog || !rd(prog + 0x148, &tab, 8) || !rd(prog + 0x144, &count, 4)) return 0;
+    if (!rd(prog + 0x148, &tab, 8) || !rd(prog + 0x144, &count, 4)) return 0;
     static uint8_t buf[136 * 4096];
     for (uint32_t i = 0; i < count && i < 64; i++) {
         struct { uint64_t mod, x; uint32_t base, end; } e;
@@ -125,8 +129,9 @@ uint32_t tokenFor(uint64_t typeHash) {
             if (!rd(recs + (first - e.base) * 136ull, buf, n * 136ull)) break;
             for (uint32_t k = 0; k < n; k++)
                 if (*reinterpret_cast<uint64_t*>(buf + k * 136 + 0x10) == typeHash) {
-                    cachedProgram = prog, cachedHash = typeHash, cachedToken = first + k;
-                    return cachedToken;
+                    known[next] = {prog, typeHash, first + k};
+                    next = (next + 1) % 3;
+                    return first + k;
                 }
         }
     }
@@ -159,37 +164,6 @@ uint64_t resolveStrong(uint32_t handle) {
     }
 }
 
-// Pins the task a create native returned, waits for it, and takes the entity out of it.
-// Task layout: +0x00 type record, status byte +0x12 (3 running, 5 done), +0x20 error (0 when none),
-// +0x28 the 16-byte entity reference.
-BOOL finish(uint64_t task, Entity* out, const char* what) {
-    *out = Entity{};
-    uint64_t holder[4] = {};
-    if (!readable(task, 0x40) || engineCall(kPinRva, holder, reinterpret_cast<void*>(task)) ||
-        !static_cast<uint32_t>(holder[0])) {
-        hostLog("%s: the create native gave no task it could hold", what);
-        return FALSE;
-    }
-    uint64_t q[8] = {};
-    for (int frame = 0; frame < kMaxFrames; frame++) {
-        uint64_t at = resolveStrong(static_cast<uint32_t>(holder[0]));
-        if (at && rd(at, q, sizeof(q)) && ((q[2] >> 16) & 0xFF) == 5) {
-            engineCall(kUnpinRva, holder, nullptr);  // released only once done: an early release corrupted the heap
-            if (q[4]) {
-                hostLog("%s: the game refused it (error object at +0x20)", what);
-                return FALSE;
-            }
-            memcpy(out, &q[5], sizeof(Entity));
-            return out->valid();
-        }
-        waitScript(0);
-    }
-    // shortcut: a task still running after kMaxFrames stays pinned for good (a small leak), as releasing a running
-    // task corrupts the heap; a real fix would hand it to a per-frame sweeper.
-    hostLog("%s: not done after %d frames", what, kMaxFrames);
-    return FALSE;
-}
-
 bool ready(const char* what) {
     if (gameBuild() != kBuild) {
         hostLog("%s: spawning only knows build 1.0.2.1", what);
@@ -198,50 +172,142 @@ bool ready(const char* what) {
     return true;
 }
 
+// The creations under way. The strong handle's holder stays where it is until the task is done, so the places are
+// fixed. Everything here runs on the game's script thread, one fiber at a time.
+struct Making {
+    uint32_t handle = 0;  // 0: free
+    SpawnKind kind = SpawnKind::object;
+    bool abandoned = false;  // nobody polls it any more: spawnLate finishes it
+    uint64_t holder[4] = {};
+};
+constexpr size_t kPlaces = 64;
+Making g_making[kPlaces];
+uint32_t g_begun = 0;
+
+const char* nameOf(SpawnKind kind) {
+    return kind == SpawnKind::object ? "spawnObject" : kind == SpawnKind::vehicle ? "spawnVehicle" : "spawnPed";
+}
+
+// Calls the create native: the task it returns, or 0.
+uint64_t callCreate(SpawnKind kind, uint64_t modelKey, const Vector3& pos, float heading) {
+    const uint32_t token = tokenFor(kind == SpawnKind::object    ? kObjectTask
+                                    : kind == SpawnKind::vehicle ? kVehicleTask
+                                                                 : kPedTask);
+    if (!token) return hostLog("%s: this script program has no such task type", nameOf(kind)), 0;
+    if (kind == SpawnKind::object) {
+        // the game's own calls: model, position, false, true, (unread), false, false, 0, cancel token, type token
+        uint64_t cells[11] = {modelKey, 0, 0, 0, 1, 0, 0, 0, 0, 0, token};
+        memcpy(&cells[1], &pos, 16);
+        beginNative(kCreateObject);
+        for (uint64_t c : cells) pushCell(c);
+    } else if (kind == SpawnKind::ped) {
+        // The game's own calls: model, position, heading, true, false, true, (unread), a per-call u64 (0 works),
+        // -15793149, true, two cells {0, a managed object} (0, 0 work), type token.
+        uint64_t cells[14] = {modelKey, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, token};
+        memcpy(&cells[1], &pos, 16);
+        memcpy(&cells[3], &heading, 4);
+        beginNative(kCreatePed);
+        for (uint64_t c : cells) pushCell(c);
+    } else {
+        // The 96-byte block as the game's own calls fill it: model at +0x00, -1 at +0x1C, position at +0x20,
+        // heading at +0x30, flags 0x10100 at +0x38, -1.0f at +0x54; then the cancel token (0) and the type token.
+        uint64_t cells[14] = {modelKey, 0, 0, 0xFFFFFFFF00000000ull};
+        memcpy(&cells[4], &pos, 12);
+        memcpy(&cells[6], &heading, 4);
+        cells[7] = 0x10100, cells[10] = 0xBF80000000000000ull, cells[13] = token;
+        beginNative(kCreateVehicle);
+        for (uint64_t c : cells) pushCell(c);
+    }
+    const uint64_t* result = runNative();
+    return result ? result[0] : 0;
+}
+
+// Looks at one task: 0 still running, 1 made (`out`), -1 refused. Its place is free again once it is done.
+// Task layout: +0x00 type record, status byte +0x12 (3 running, 5 done), +0x20 error (0 when none),
+// +0x28 the 16-byte entity reference.
+int look(Making& m, Entity* out) {
+    uint64_t q[8] = {};
+    const uint64_t at = resolveStrong(static_cast<uint32_t>(m.holder[0]));
+    if (!at || !rd(at, q, sizeof(q)) || ((q[2] >> 16) & 0xFF) != 5) return 0;
+    engineCall(kUnpinRva, m.holder, nullptr);  // released only once done: an early release corrupted the heap
+    const char* what = nameOf(m.kind);
+    m = Making{};
+    if (q[4]) {
+        hostLog("%s: the game refused it (error object at +0x20)", what);
+        return -1;
+    }
+    memcpy(out, &q[5], sizeof(Entity));
+    return out->valid() ? 1 : -1;
+}
+
+Making* placeOf(uint32_t handle) {
+    for (Making& m : g_making)
+        if (handle && m.handle == handle) return &m;
+    return nullptr;
+}
+
+BOOL makeAndWait(SpawnKind kind, uint64_t modelKey, Vector3 pos, float heading, Entity* out) {
+    if (!out) return FALSE;
+    *out = Entity{};
+    const uint32_t handle = spawnBegin(kind, modelKey, pos, heading);
+    if (!handle) return FALSE;
+    for (int frame = 0; frame < kMaxFrames; frame++) {
+        if (const int r = spawnPoll(handle, out)) return r > 0;
+        waitScript(0);
+    }
+    hostLog("%s: not done after %d frames", nameOf(kind), kMaxFrames);
+    spawnAbandon(handle);
+    return FALSE;
+}
+
 }  // namespace
 
-BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out) {
-    const char* what = "spawnObject";
-    if (!out || !ready(what)) return FALSE;
-    uint32_t token = tokenFor(kObjectTask);
-    if (!token) return hostLog("%s: no object task type in this script program", what), FALSE;
-    // the game's own calls: model, position, false, true, (unread), false, false, 0, cancel token, type token
-    uint64_t cells[11] = {modelKey, 0, 0, 0, 1, 0, 0, 0, 0, 0, token};
-    memcpy(&cells[1], &pos, 16);
-    beginNative(kCreateObject);
-    for (uint64_t c : cells) pushCell(c);
-    return finish(runNative()[0], out, what);
+uint32_t spawnBegin(SpawnKind kind, uint64_t modelKey, Vector3 pos, float heading) {
+    const char* what = nameOf(kind);
+    if (!ready(what)) return 0;
+    Making* place = nullptr;
+    for (Making& m : g_making)
+        if (!m.handle) { place = &m; break; }
+    if (!place) return hostLog("%s: %zu are being made already", what, kPlaces), 0;
+    const uint64_t task = callCreate(kind, modelKey, pos, heading);
+    if (!task) return 0;
+    uint64_t* holder = place->holder;
+    if (!readable(task, 0x40) || engineCall(kPinRva, holder, reinterpret_cast<void*>(task)) ||
+        !static_cast<uint32_t>(holder[0])) {
+        hostLog("%s: the create native gave no task it could hold", what);
+        *place = Making{};
+        return 0;
+    }
+    if (!++g_begun) ++g_begun;
+    place->handle = g_begun;
+    place->kind = kind;
+    return place->handle;
 }
 
-BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out) {
-    const char* what = "spawnPed";
-    if (!out || !ready(what)) return FALSE;
-    uint32_t token = tokenFor(kPedTask);
-    if (!token) return hostLog("%s: no ped task type in this script program", what), FALSE;
-    // The game's own calls: model, position, heading, true, false, true, (unread), a per-call u64 (0 works),
-    // -15793149, true, two cells {0, a managed object} (0, 0 work), type token.
-    uint64_t cells[14] = {modelKey, 0, 0, 0, 1, 0, 1, 0, 0, static_cast<uint32_t>(-15793149), 1, 0, 0, token};
-    memcpy(&cells[1], &pos, 16);
-    memcpy(&cells[3], &heading, 4);
-    beginNative(kCreatePed);
-    for (uint64_t c : cells) pushCell(c);
-    return finish(runNative()[0], out, what);
+int spawnPoll(uint32_t handle, Entity* out) {
+    Making* m = placeOf(handle);
+    return m && out && !m->abandoned ? look(*m, out) : -1;
 }
 
+void spawnAbandon(uint32_t handle) {
+    if (Making* m = placeOf(handle)) m->abandoned = true;
+}
+
+bool spawnLate(SpawnKind* kind, Entity* out) {
+    for (Making& m : g_making) {
+        if (!m.handle || !m.abandoned) continue;
+        const SpawnKind k = m.kind;
+        if (look(m, out) <= 0) continue;
+        *kind = k;
+        return true;
+    }
+    return false;
+}
+
+BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out) { return makeAndWait(SpawnKind::object, modelKey, pos, 0.0f, out); }
+BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out) { return makeAndWait(SpawnKind::ped, modelKey, pos, heading, out); }
 BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle* out) {
-    const char* what = "spawnVehicle";
-    if (!out || !ready(what)) return FALSE;
-    uint32_t token = tokenFor(kVehicleTask);
-    if (!token) return hostLog("%s: no vehicle task type in this script program", what), FALSE;
-    // The 96-byte block as the game's own calls fill it: model at +0x00, -1 at +0x1C, position at +0x20,
-    // heading at +0x30, flags 0x10100 at +0x38, -1.0f at +0x54; then the cancel token (0) and the type token.
-    uint64_t cells[14] = {modelKey, 0, 0, 0xFFFFFFFF00000000ull};
-    memcpy(&cells[4], &pos, 12);
-    memcpy(&cells[6], &heading, 4);
-    cells[7] = 0x10100, cells[10] = 0xBF80000000000000ull, cells[13] = token;
-    beginNative(kCreateVehicle);
-    for (uint64_t c : cells) pushCell(c);
-    return finish(runNative()[0], out, what);
+    return makeAndWait(SpawnKind::vehicle, modelKey, pos, heading, out);
 }
 
 }  // namespace vimp::host

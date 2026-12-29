@@ -636,7 +636,7 @@ Added for the first menu built on NUI (a trainer), and open to any resource:
 | Function | Notes |
 |---|---|
 | `SendNUIMessage`, `SendNuiMessage`, `RegisterNUICallback`, `RegisterNuiCallback`, `RegisterNuiCallbackType`, `SetNuiFocus`, `SetNuiZindex`, `SetNuiFocusKeepInput`, `IsNuiFocused`, `IsNuiFocusKeepingInput`, `GetNuiCursorPosition`, `SetCursorLocation`, `GetParentResourceName`, `invokeNative('openUrl', url)` | See NUI above |
-| `CreateVehicle(model, x, y, z, heading)` | GTA VI makes vehicles over a few frames: the script's thread waits (call it from a thread or a callback). Returns 0 if the game would not make it |
+| `CreateVehicle(model, x, y, z, heading)` | `heading` in radians. GTA VI makes vehicles over a few frames: the script's thread waits (call it from a thread or a callback). Returns 0 if the game would not make it |
 | `DeleteEntity`, `DeleteVehicle` | The native takes a pointer; this hides it, as FiveM does |
 | `GetGroundZFor_3dCoord(x, y, z)` | Returns `found, z`, as in FiveM |
 | `GetVehiclePedIsIn(ped, last)` | On top of `GET_VEHICLE_PED_IS_USING` |

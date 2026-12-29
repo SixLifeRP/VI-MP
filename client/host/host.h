@@ -97,6 +97,19 @@ BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out);
 BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle* out);
 BOOL spawnPed(uint64_t modelKey, Vector3 pos, float heading, Ped* out);
 
+// The same without waiting, for as many at once as there are places (64 with those of the calls above): begin one, then
+// poll it once a frame, from a script fiber.
+enum class SpawnKind : uint8_t { object, ped, vehicle };
+// Asks the game for one: its handle, or 0 when it was refused at once.
+uint32_t spawnBegin(SpawnKind kind, uint64_t modelKey, Vector3 pos, float heading);
+// 0 still being made, 1 made (`out`), -1 refused. The handle is over once this is not 0.
+int spawnPoll(uint32_t handle, Entity* out);
+// Nobody waits for this one any more. The game still makes it (a running task cannot be taken back), and spawnLate gives
+// it to whoever deletes it.
+void spawnAbandon(uint32_t handle);
+// An abandoned one that was made after all: true with what it is, false when there is none now. Call it every frame.
+bool spawnLate(SpawnKind* kind, Entity* out);
+
 // ---- Misc -----------------------------------------------------------------
 // The game executable's PE timestamp (1794606036 = Xbox Series 1.0.2.1).
 uint32_t gameBuild();

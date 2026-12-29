@@ -15,15 +15,21 @@ enum class Poll { Missing, Pending, Ready, OtherResource };
 template <class Ref>
 class Registry {
 public:
-    static constexpr std::size_t kMaxOutstanding = 32;
-    static constexpr std::size_t kMaxPerResource = 12;  // a normal full spawn queue fits with slack
+    static constexpr std::size_t kMaxOutstanding = 64;  // asked for and not taken yet, not the cars that exist
+    static constexpr std::size_t kMaxPerResource = 32;
     static constexpr uint64_t kReadyLifetimeMs = 30000;
 
-    bool ask(int ticket, const std::string& resource) {
-        if (ticket <= 0 || resource.empty() || jobs_.size() >= kMaxOutstanding) return false;
+    // Why `resource` may not ask for another one now; null: it may.
+    const char* refused(const std::string& resource) const {
+        if (jobs_.size() >= kMaxOutstanding) return "all resources together wait for as many as they may";
         std::size_t own = 0;
         for (const auto& [_, job] : jobs_)
-            if (job.resource == resource && ++own == kMaxPerResource) return false;
+            if (job.resource == resource && ++own == kMaxPerResource) return "it waits for as many as a resource may";
+        return nullptr;
+    }
+
+    bool ask(int ticket, const std::string& resource) {
+        if (ticket <= 0 || resource.empty() || refused(resource)) return false;
         return jobs_.emplace(ticket, Job{resource, false, 0, {}}).second;
     }
 

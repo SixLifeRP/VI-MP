@@ -262,7 +262,8 @@ void tame(uint16_t id, Remote& rm) {
     bool npc = rm.kind == ENTITY_PED;
     if (id == kMirrorId || (rm.kind != ENTITY_PLAYER && !npc) || !rm.spawned) return;
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
-    int want = (npc ? npcsync::damage() : pvpOn()) ? 1 : 0;
+    // A person no player's game runs (a server script's CreatePed) has nobody to say what a hit does to it: it takes none.
+    int want = (npc ? npcsync::damage() && rm.owner : pvpOn()) ? 1 : 0;
     Track& t = track(id, rm.ped);
     if (t.tamed == want) return;
     if (t.tamed < 0 && !npc) PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivilians));

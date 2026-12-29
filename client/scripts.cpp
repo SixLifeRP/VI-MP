@@ -3329,7 +3329,7 @@ int h_start_effect(lua_State* L) {
 // CreateObject: as CreateVehicle, for a prop.
 int h_spawn_object(lua_State* L) {
     if (!g_env.askObject) { lua_pushnil(L); return 1; }
-    int t = g_env.askObject(static_cast<uint64_t>(luaL_checkinteger(L, 1)), static_cast<float>(luaL_checknumber(L, 2)),
+    int t = g_env.askObject(vmOf(L)->name, static_cast<uint64_t>(luaL_checkinteger(L, 1)), static_cast<float>(luaL_checknumber(L, 2)),
                             static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
                             lua_toboolean(L, 5) != 0, lua_toboolean(L, 6) != 0);
     if (t <= 0) lua_pushnil(L);
@@ -4654,6 +4654,7 @@ void stopResource(const std::string& nameIn) {
     g_interfaceAsks.ownerStopped(name);
     if (g_env.bodyResourceStopped) g_env.bodyResourceStopped(name);
     if (g_env.vehicleJobsResourceStopped) g_env.vehicleJobsResourceStopped(name);
+    if (g_env.objectsResourceStopped) g_env.objectsResourceStopped(name);
     if (g_env.effectsResourceStopped) g_env.effectsResourceStopped(name);
     if (g_env.pedsResourceStopped) g_env.pedsResourceStopped(name);  // last: nothing of it holds them any more
     g_colshapes.resourceStopped(name);

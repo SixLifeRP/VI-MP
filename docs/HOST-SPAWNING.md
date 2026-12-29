@@ -1,5 +1,11 @@
 # Spawning entities: research notes
 
+How the client uses it now: `spawnBegin` calls the create native and pins its task, `spawnPoll` looks at the task once a
+frame, and up to 64 may be under way. `spawnObject`, `spawnVehicle` and `spawnPed` are the two in a loop that waits, for a
+fiber of its own (the other players' copies). What resources create goes through the queues of `client/scriptspawn.h`,
+which wait nowhere. A running task cannot be released, so one nobody waits for any more is kept until it is done
+(`spawnAbandon`), and what it made is then deleted (`spawnLate`).
+
 Status (2026-12-01): objects, vehicles and peds spawn (`client/host/spawn.cpp`: `spawnObject`, `spawnVehicle`, `spawnPed`). See
 "Results" below for how this was worked out. This page records what
 the game does, what is known to work elsewhere, and the experiments that the native console and

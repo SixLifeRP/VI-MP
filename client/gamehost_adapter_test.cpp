@@ -76,6 +76,27 @@ std::uint32_t vimp::host::gameBuild() { ++buildQueries; return buildValue; }
 BOOL vimp::host::spawnObject(std::uint64_t key, Vector3 pos, Object* out) { return record_spawn('o',key,pos,0.f,out); }
 BOOL vimp::host::spawnPed(std::uint64_t key, Vector3 pos, float heading, Ped* out) { return record_spawn('p',key,pos,heading,out); }
 BOOL vimp::host::spawnVehicle(std::uint64_t key, Vector3 pos, float heading, Vehicle* out) { return record_spawn('v',key,pos,heading,out); }
+vimp::host::SpawnKind begunKind{};
+int pollAnswer = 0;
+std::uint32_t polled = 0, abandoned = 0;
+bool lateOne = false;
+std::uint32_t vimp::host::spawnBegin(SpawnKind kind, std::uint64_t key, Vector3 pos, float heading) {
+    begunKind = kind; spawnKey = key; spawnPosition = pos; spawnHeading = heading;
+    return 77;
+}
+int vimp::host::spawnPoll(std::uint32_t handle, Entity* out) {
+    polled = handle;
+    *out = Entity{0x1111,0x2222};
+    return pollAnswer;
+}
+void vimp::host::spawnAbandon(std::uint32_t handle) { abandoned = handle; }
+bool vimp::host::spawnLate(SpawnKind* kind, Entity* out) {
+    if (!lateOne) return false;
+    lateOne = false;
+    *kind = SpawnKind::vehicle;
+    *out = Entity{0x3333,0x4444};
+    return true;
+}
 
 int main() {
     using namespace vimp::gamehost;
@@ -156,6 +177,27 @@ int main() {
                && r.entity.second == 0xbbbb && r.status == (expected == 'o' ? 0 : -7),
                "initial and partially written outputs preserved independently of raw status");
     }
+    for (const auto kind : {SpawnKind::object,SpawnKind::ped,SpawnKind::vehicle}) {
+        const auto before = spawnCount;
+        expect(spawn_begin({kind,model,{1.f,2.f,3.f,4.f},.5f}) == 77 && spawnCount == before, "begin returns the handle and does not wait");
+        const auto want = kind == SpawnKind::object ? vimp::host::SpawnKind::object
+                          : kind == SpawnKind::ped  ? vimp::host::SpawnKind::ped : vimp::host::SpawnKind::vehicle;
+        expect(begunKind == want && spawnKey == model && spawnPosition.z == 3.f && spawnPosition._w == 4.f && spawnHeading == .5f,
+               "begin forwards the kind, the key and the place");
+    }
+    EntityRef got{9,9};
+    expect(spawn_poll(77,got) == SpawnState::making && polled == 77 && got.first == 9, "nothing is given while it is being made");
+    pollAnswer = -1;
+    expect(spawn_poll(77,got) == SpawnState::refused && got.first == 9, "nor when it is refused");
+    pollAnswer = 1;
+    expect(spawn_poll(77,got) == SpawnState::made && got.first == 0x1111 && got.second == 0x2222, "made: the entity");
+    spawn_abandon(77);
+    expect(abandoned == 77, "abandon names the handle");
+    SpawnKind lateKind{};
+    expect(!spawn_late(lateKind,got), "none is late");
+    lateOne = true;
+    expect(spawn_late(lateKind,got) && lateKind == SpawnKind::vehicle && got.first == 0x3333 && got.second == 0x4444, "a late one, once");
+    expect(!spawn_late(lateKind,got), "and then no more");
     buildValue = 0xffffffffu;
     const auto& runtime = runtime_info();
     expect(runtime.game_build_stamp() == buildValue && buildQueries == 1,

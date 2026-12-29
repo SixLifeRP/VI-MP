@@ -118,8 +118,10 @@ struct Env {
     bool (*takesHealth)(Entity e) = nullptr;
     // CreateObject: the same for a prop (made frozen where it is asked; `dynamic` false keeps it frozen;
     // `shared`: the other players see it too, propsync.h).
-    int (*askObject)(uint64_t model, float x, float y, float z, bool dynamic, bool shared) = nullptr;
+    int (*askObject)(const std::string& resource, uint64_t model, float x, float y, float z, bool dynamic, bool shared) = nullptr;
     int (*objectResult)(int ticket, Entity* out) = nullptr;
+    // Those it asked for and never got go.
+    void (*objectsResourceStopped)(const std::string& resource) = nullptr;
     // A script attached one entity to another (AttachEntityToEntity), told once the game did it, with its arguments.
     struct Attach {
         Entity what{}, to{};

@@ -44,9 +44,10 @@ int main() {
     requests.failed(7);
     for (std::size_t i = 0; i < decltype(requests)::kMaxPerResource; ++i)
         check(requests.ask(static_cast<int>(i + 10), "limit"), "resource capacity available");
-    check(!requests.ask(200, "limit"), "one resource has a separate limit");
+    check(!requests.ask(200, "limit") && requests.refused("limit"), "one resource has a separate limit");
+    check(!requests.refused("other"), "which is not another's");
     for (std::size_t i = decltype(requests)::kMaxPerResource; i < decltype(requests)::kMaxOutstanding; ++i)
         check(requests.ask(static_cast<int>(i + 10), "other" + std::to_string(i)), "another resource has independent capacity");
-    check(!requests.ask(200, "unrelated"), "requests are globally bounded");
+    check(!requests.ask(200, "unrelated") && requests.refused("unrelated"), "requests are globally bounded");
     check(requests.stop("limit").empty() && requests.ask(200, "unrelated"), "cancel frees capacity");
 }

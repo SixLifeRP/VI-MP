@@ -24,4 +24,12 @@ struct SpawnResult {
 // A nonzero status does not by itself guarantee a valid/live entity.
 SpawnResult spawn_entity(const SpawnRequest& request, EntityRef initial = {});
 
+// The same without a yield: begin one (0: refused at once), then poll it once a frame until it is made or refused.
+// One nobody wants any more is abandoned, and comes back from spawn_late if the game made it: the caller deletes it.
+enum class SpawnState { refused = -1, making = 0, made = 1 };
+std::uint32_t spawn_begin(const SpawnRequest& request);
+SpawnState spawn_poll(std::uint32_t handle, EntityRef& entity);
+void spawn_abandon(std::uint32_t handle);
+bool spawn_late(SpawnKind& kind, EntityRef& entity);
+
 } // namespace vimp::gamehost
