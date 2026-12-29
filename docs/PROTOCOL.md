@@ -18,7 +18,8 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   free: what is still on its way for the old one must not reach the new.
 - **Shared clock**: the server's milliseconds since it started (u32 on the wire, wrapping). Each client
   estimates it from PING/PONG. Of the last 8 answers it keeps the one with the quickest round trip,
-  and assumes the way there took half of it. Every pose and event carries the moment it happened on
+  and assumes the way there took half of it. The game counts an answer from the moment it came, not from the frame that
+  reads it (client/netreceive.h). Every pose and event carries the moment it happened on
   this clock. A receiver plays them all on one timeline, `delay_ms` (120) behind; the game client goes further
   behind for a sender whose poses come later than that (the adaptive delay, below).
 - **Pose**: 37 bytes. Position x, y, z (f32, game metres); heading (f32, radians, as the game gives it: 0 to 2 pi; vimp-bot up to 0.3.7-beta.1 also sent negative ones); velocity x, y, z

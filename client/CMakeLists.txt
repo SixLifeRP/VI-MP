@@ -403,6 +403,10 @@ target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(settle_test settle_test.cpp)
 target_compile_options(settle_test PRIVATE /W4 /EHsc /utf-8)
 
+# netreceive_test: the thread that reads the socket (netreceive.h), over a real socket on this PC, no game.
+add_executable(netreceive_test netreceive_test.cpp)
+target_compile_options(netreceive_test PRIVATE /W4 /EHsc /utf-8)
+
 # gait_test: the gait from the buttons and the speed, a running copy's order horizon (gait.h), no game.
 add_executable(gait_test gait_test.cpp)
 target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)

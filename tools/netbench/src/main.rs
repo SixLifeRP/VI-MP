@@ -77,6 +77,8 @@ struct Opts {
     churn: bool,
     /// --no-grid: the server scans every entity for every player (the spatial grid off).
     no_grid: bool,
+    /// --read-at-frame: with --pings, what comes counts as come when a frame reads it (before client/netreceive.h).
+    read_at_frame: bool,
 }
 
 impl Default for Opts {
@@ -114,6 +116,7 @@ impl Default for Opts {
             npc_hz: 10,
             churn: false,
             no_grid: false,
+            read_at_frame: false,
         }
     }
 }
@@ -193,6 +196,7 @@ fn parse_args() -> Result<Opts, String> {
             "--npc-hz" => o.npc_hz = v()?.parse().map_err(|_| "--npc-hz HZ")?,
             "--churn" => o.churn = true,
             "--no-grid" => o.no_grid = true,
+            "--read-at-frame" => o.read_at_frame = true,
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unknown {k}")),
         }

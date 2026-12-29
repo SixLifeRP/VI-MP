@@ -162,6 +162,7 @@ cargo run --release -p vimp-netbench -- --pings 30,100,200 --players 24 --secs 3
   --seeds N              this many runs from --seed on, counted together (one thread a seed)
   --play KEY=VALUE,...   another way to draw the same datagrams; repeat it to compare, `--play game` is the game's
   --matrix               a second table, a row for each pair of pings
+  --read-at-frame        what comes counts as come when a frame reads it, as before the game read it on a thread
 ```
 
 `--play` keys: `delay_ms`, `delay_max_ms`, `margin_ms`, `pct`, `window` (the adaptive delay), `blend_ms`, `car_lead` (0: a delay
@@ -242,6 +243,28 @@ carried 100 ms further before the car brakes. No code needed: a server can set i
 for a 5 cm wrong guess. This is not aiming past the present on a fast line: the
 cap that stops that came in 0.3.0-beta.3 because copies overshot stops and turns, so this one has to be seen in the game first: the
 bench has no legs.
+
+### When a datagram came, at 30 frames a second
+
+The game used to read the network once a frame, so at 30 frames a second a datagram waited up to 33 ms, and that wait
+counted as time on the line: the shared clock was a few milliseconds off, and a car aimed at the present was aimed beside
+it. A thread now notes when each datagram comes (`client/netreceive.h`). Frame generation does not help here: the game
+still runs, and reads, at its real frame rate.
+
+Cars within 50 m, off_p95_m, read at the frame (`--read-at-frame`) -> as it came. `--players 24 --secs 20
+--seeds 6 --tick 60`, normal line (`--jitter-pct 10 --loss-pct 1`) and rough (`40`, `4`):
+
+| Pings | Frames a second (`--fps`) | normal | rough |
+| --- | --- | --- | --- |
+| 20, 50, 80 | 28-32 | 0.07 -> **0.04** | 0.12 -> **0.07** |
+| 30, 100, 200 | 28-32 | 0.13 -> **0.10** | 0.24 -> **0.19** |
+| 20, 50, 80 | 58-62 | 0.05 -> 0.03 | 0.10 -> 0.07 |
+| 30, 100, 200 | 58-62 | 0.10 -> 0.09 | 0.21 -> 0.20 |
+
+People on foot are as far off as before: how old their pose is decides that, not the clock.
+
+The tables above were measured before this, and with pings that left on a frame. The game sends them from a thread of its
+own, at any moment, and so does the benchmark now.
 
 ### What it does not measure
 

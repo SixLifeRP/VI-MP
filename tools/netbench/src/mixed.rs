@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 
 use vimp_proto::client::Client;
 use vimp_proto::sim::Rng;
-use vimp_proto::{blob, spin_wire, tdiff, Pose, Timeline, ENTITY_PLAYER, ENTITY_VEHICLE};
+use vimp_proto::{blob, spin_wire, tdiff, Pose, Timeline, ENTITY_PLAYER, ENTITY_VEHICLE, PING, TOKEN_WRAP};
 use vimp_server::{Config, Core};
 
 use super::Opts;
@@ -574,12 +574,22 @@ struct Player {
     frame_ms: f64,
     last_frame: u64,
     next_pose: f64,
-    inbox: Vec<Vec<u8>>,
+    /// What came since its last frame, and when (client/netreceive.h).
+    inbox: Vec<(u64, Vec<u8>)>,
+    /// Its next ping and when it goes. A thread of the game's own sends them, so at any moment of a frame.
+    ping: Option<(u64, Vec<u8>)>,
+    chance: Rng,
     joined: bool,
     clock: Clock,
     /// By the player whose game drives it, as g_lateness: the last ones, and how many came in all.
     late: BTreeMap<u16, (VecDeque<i32>, usize)>,
     views: BTreeMap<u16, (u64, Vec<Copy>)>,
+}
+
+/// A PING, in a TOKEN_WRAP or not.
+fn is_ping(b: &[u8]) -> bool {
+    let kind = if b.get(2) == Some(&TOKEN_WRAP) { b.get(7) } else { b.get(2) };
+    kind == Some(&PING)
 }
 
 fn addr(i: usize) -> SocketAddr {
@@ -636,6 +646,8 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
                 last_frame: 0,
                 next_pose: 0.0,
                 inbox: Vec::new(),
+                ping: None,
+                chance: Rng::new(seed * 7_919 + i as u64 * 131 + 3),
                 joined: false,
                 clock: Clock::default(),
                 late: BTreeMap::new(),
@@ -657,7 +669,7 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
             if to_server {
                 core.on_datagram(addr(i), &b, now);
             } else {
-                pl[i].inbox.push(b); // read at its next frame, as the game does
+                pl[i].inbox.push((now, b)); // read at its next frame, as the game does
             }
         }
         core.poll(now);
@@ -676,6 +688,19 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
             }
         }
         for i in 0..n {
+            let p = &mut pl[i];
+            if let Some((_, mut b)) = p.ping.take_if(|(at, _)| *at <= now) {
+                // It says when it goes, in its last 8 bytes.
+                let at = b.len() - 8;
+                b[at..].copy_from_slice(&(now + p.skew).to_le_bytes());
+                if measuring {
+                    up_bytes += (b.len() + OVERHEAD) as u64;
+                }
+                for at in p.up.send(now, b.len()) {
+                    order += 1;
+                    flight.push(Reverse((at, order, i, true, b.clone())));
+                }
+            }
             if now < pl[i].next_frame {
                 continue;
             }
@@ -688,10 +713,11 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
             // The slewed clock, in the bench's time (an estimate without error is 0 off).
             let est = p.cl.server_now(l).map(|s| f64::from(tdiff(s, now as u32)));
             let clock = est.map(|e| now as u32 as f64 + p.clock.step(e, f64::from(dt)));
-            for b in std::mem::take(&mut p.inbox) {
+            for (came, b) in std::mem::take(&mut p.inbox) {
+                let waited = if opts.read_at_frame { 0 } else { now - came };
                 let before: BTreeMap<u16, u32> = p.cl.remotes.iter().filter_map(|(id, r)| Some((*id, r.timeline.last_t()?))).collect();
-                p.cl.on_datagram(&b, l);
-                let Some(st) = clock else { continue };
+                p.cl.on_datagram(&b, l - waited);
+                let Some(st) = clock.map(|st| st - waited as f64) else { continue };
                 for (id, r) in &p.cl.remotes {
                     let Some(t) = r.timeline.last_t().filter(|t| before.get(id) != Some(t)) else { continue };
                     let e = p.late.entry(r.owner).or_default();
@@ -732,6 +758,10 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
                 }
             }
             for b in p.cl.tick(l) {
+                if is_ping(&b) {
+                    p.ping = Some((now + 1 + p.chance.next_u64() % 200, b));
+                    continue;
+                }
                 if measuring {
                     up_bytes += (b.len() + OVERHEAD) as u64;
                 }
@@ -936,7 +966,8 @@ mod tests {
         // 10 + 10 ms on the way, a pose every 33 and a frame to read it; then 100 + 100.
         let age = |c: &Cell| c.past_ms / c.secs;
         assert!((20.0..75.0).contains(&age(&fast)), "{}", age(&fast));
-        assert!((200.0..260.0).contains(&age(&slow)), "{}", age(&slow));
+        // Up to 20 of jitter more, and a server's tick if poses wait for it.
+        assert!((200.0..280.0).contains(&age(&slow)), "{}", age(&slow));
         // A car is carried over that, a person is not.
         assert!(slow_foot.off.pct(0.95) > 2.0 * fast_foot.off.pct(0.95));
         assert!(slow.off.pct(0.95) > fast.off.pct(0.95) && slow.off.pct(0.95) < slow_foot.off.pct(0.95));

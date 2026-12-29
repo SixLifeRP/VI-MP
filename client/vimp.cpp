@@ -103,6 +103,7 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 #include "handheld.h"
 #include "jitter.h"
 #include "standin.h"
+#include "netreceive.h"
 #include "gamewindow.h"
 #include "ui_kit.h"
 #include "perfdraw.h"
@@ -1245,6 +1246,8 @@ bool openSocket() {
     logf("socket ready for %s", g_cfg.server.c_str());
     return true;
 }
+
+netreceive::Inbox g_inbox;  // what the server sent, with the time each datagram came
 
 // Per second, for the "net:" line: datagrams and bytes each way.
 struct NetCount { uint32_t sent = 0, got = 0; uint64_t sentBytes = 0, gotBytes = 0; } g_net;
@@ -3417,7 +3420,8 @@ void lipsFrame(uint64_t now) {
     }
 }
 
-void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t now) {
+// `came`: as onDatagram's.
+void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t now, uint64_t came) {
     // The remotes whose newest pose this snapshot brought (a server may send several poses of one, oldest first).
     static jitter::Newest newer;
     newer.clear();
@@ -3445,7 +3449,7 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
         if (fresh && rm.samples.back().first == t) newer.add(net);
     }
     if (g_clock.have && !jitter::ownStall(g_passGap, jitterParams())) {
-        uint32_t sn = sharedNow(now);
+        uint32_t sn = sharedNow(came);
         jitter::Params k = jitterParams();
         for (uint16_t net : newer.ids) {
             auto f = g_remotes.find(net);
@@ -3455,7 +3459,9 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
     }
 }
 
-void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
+// `now`: this pass's. `came`: when the datagram reached this PC, a little before (netreceive.h), for what measures the
+// network: the shared clock, the ping and how late poses come.
+void onDatagram(const uint8_t* b, size_t n, uint64_t now, uint64_t came) {
     if (n < 3 || b[0] != 'V' || b[1] != 'M') return;
     // We left, or were put out: the server is well and what it sent before still comes. Nothing of it is ours.
     if (g_leftByChoice || g_lost.out) return;
@@ -3667,9 +3673,9 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         bool forClock = true;
         if (r.ok) {
             std::lock_guard<std::mutex> l(g_pingMu);
-            forClock = g_pings.answered(t, now);
+            forClock = g_pings.answered(t, came);
         }
-        if (r.ok && forClock) g_clock.onPong(t, serverMs, now);
+        if (r.ok && forClock) g_clock.onPong(t, serverMs, came);
         g_lastPong = now;
         break;
     }
@@ -3704,7 +3710,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             uint32_t upto = r.get<uint32_t>(), mask = r.get<uint32_t>();
             if (r.ok) g_relSend.onAck(upto, mask, now);
         }
-        applySnapshotEntries(entries, now);
+        applySnapshotEntries(entries, now, came);
         break;
     }
     case SNAPSHOT_PACKED:
@@ -3715,7 +3721,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         bool hasAck = false;
         if (g_quantDec.decode(b, n, qtick, hasAck, qUpto, qMask, qentries)) {
             if (hasAck) g_relSend.onAck(qUpto, qMask, now);
-            applySnapshotEntries(qentries, now);
+            applySnapshotEntries(qentries, now, came);
         }
         break;
     }
@@ -3752,14 +3758,12 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
 }
 
 void receiveAll(uint64_t now) {
-    uint8_t buf[1500];
-    for (int i = 0; i < 256; ++i) {
-        int n = recv(g_sock, reinterpret_cast<char*>(buf), sizeof buf, 0);
-        if (n <= 0) break;
+    netreceive::Datagram d;
+    for (int i = 0; i < 256 && g_inbox.take(d); ++i) {
         ++g_net.got;
-        g_net.gotBytes += static_cast<uint64_t>(n);
-        g_traffic.got(static_cast<size_t>(n));
-        onDatagram(buf, static_cast<size_t>(n), now);
+        g_net.gotBytes += d.size;
+        g_traffic.got(d.size);
+        onDatagram(d.data, d.size, now, d.came);
     }
 }
 
@@ -12413,6 +12417,11 @@ void scriptMain() {
             vimp::gamehost::yield_script(0);
         }
     }
+    // What comes is read on a thread that only waits for it, ahead of the game's own threads (netreceive.h).
+    std::thread([] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        netreceive::run(g_sock, g_keepAlive, g_inbox, nowMs);
+    }).detach();
     // Pings from a thread of our own: a frame that stalls the script (spawnPed waits up to 300 frames)
     // must not make the server drop us. A ping from a player it does not know only gets a pong.
     std::thread([] {
