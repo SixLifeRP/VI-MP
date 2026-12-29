@@ -13,6 +13,7 @@ a script that takes seconds, a slow disk or a console window someone is selectin
 | `scripts` | 1 | Every resource's Lua, and the JavaScript and C# hosts; the database; starting, stopping and hashing resources |
 | `web` | 1 | `info.json`, the client files, the HTTP handlers of resources |
 | `log`, `disk` | 1 each | The console and its file; the players' logs (`vimp_client_logs`) |
+| `files` | 1 | `bans.json`, `player-ids.txt`, `server-keys.txt`, recordings |
 
 ## Settings
 
@@ -58,6 +59,8 @@ resources 60 s to stop, 10 s when one already held the others.
 
 Nothing waits without a limit. Past it datagrams are lost, as the network would lose them, and the stats line says so
 (`overloaded: N datagram(s) in and M out lost`); poses are followed by newer ones, and reliable messages are sent again.
+What waits for `files` has no limit, so that no ban is lost; it is written before the server ends (5 s at the most). A file
+that cannot be written is said in the console (`files: ...`), a moment after the command that changed it.
 Past 100,000 waiting events, those of players' scripts, chat and commands are dropped, and the console says how many.
 
 ## Working on it
@@ -66,7 +69,8 @@ Past 100,000 waiting events, those of players' scripts, chat and commands are dr
   thread between two datagrams; what they need to know of it comes with the event (`Given`) or the tick (`World`). All
   in `server/src/scripting.rs`.
 - Ids are reused: an `Ask` about a player or an entity that left before the scripts knew is dropped (`Link::apply`).
-- Never wait for another thread, read a file or write to the console on the sync's thread.
+- Never wait for another thread, read or write a file, or write to the console on the sync's thread. A file the core keeps
+  is a `disk::Kept`. (Left there: `record` makes its file and `record list` reads the folder, when an admin asks.)
 - `cargo test --release -p vimp-server --test threads` runs the real server with a resource that hangs.
 - `cargo run --release -p vimp-server --example core_load -- 500 10 400 4` times the core (players, seconds, metres they
   are spread over, streamer threads), and `--example pose_gaps -- 127.0.0.1:7788 64 20` how regularly poses come out of a

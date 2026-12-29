@@ -17,6 +17,7 @@ pub mod crime;
 pub mod db;
 pub mod deferral;
 pub mod devtools;
+pub mod disk;
 mod deformation;
 pub mod entities;
 pub mod features;
@@ -1170,6 +1171,7 @@ pub struct Core {
     /// `record`: the players being recorded (recorder.rs), and the folder the files go in.
     recorders: BTreeMap<u16, recorder::Recorder>,
     record_dir: std::path::PathBuf,
+    disk: disk::Disk,
     objects_logged: (u64, u64, u64),
     objects_log_at: u64,
     /// S13-S16: shared traffic & parked vehicles state.
@@ -1296,6 +1298,7 @@ impl Core {
             doors: Default::default(),
             recorders: BTreeMap::new(),
             record_dir: std::path::PathBuf::from("recordings"),
+            disk: disk::Disk::default(),
             objects_logged: (0, 0, 0),
             objects_log_at: 0,
             traffic: traffic::TrafficState::default(),
@@ -1388,6 +1391,14 @@ impl Core {
 
     pub fn unix_time(&self) -> u64 {
         self.unix_at_zero + self.now / 1000
+    }
+
+    /// Who writes the bans, the numbers, the keys and the recordings from now on.
+    pub fn set_disk(&mut self, disk: &disk::Disk) {
+        self.bans.set_disk(disk);
+        self.uids.set_disk(disk);
+        self.links.set_disk(disk);
+        self.disk = disk.clone();
     }
 
     pub fn set_bans(&mut self, bans: bans::Bans) {
@@ -4395,7 +4406,7 @@ impl Core {
         }
         let want = file.map(str::to_string).unwrap_or_else(|| format!("{name}-{}", self.unix_time()));
         let Some(file) = recorder::file_name(&want) else { return Err(format!("not a file name: {want}")) };
-        let mut r = recorder::Recorder::start(&self.record_dir, &file, id, &name, self.now)?;
+        let mut r = recorder::Recorder::start(&self.record_dir, &file, id, &name, self.now, &self.disk)?;
         // The player, and the vehicle it is in, as they stand now. Other entities its game hosts (traffic, NPCs) are
         // not its own doing: only a vehicle the player gets into joins the recording.
         let car = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_VEHICLE)).and_then(|(_, d)| vimp_proto::read_vehicle(d)).map_or(0, |v| v.0);

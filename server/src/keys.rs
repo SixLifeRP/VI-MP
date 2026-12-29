@@ -12,8 +12,9 @@
 //! that cannot be read stops the server, as bans.json does: an empty list written over it would lose every link.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::disk::{Disk, Kept};
 use crate::ident;
 
 /// The file beside server.cfg.
@@ -43,11 +44,14 @@ pub enum Who {
     Refused(String),
 }
 
+const HEADER: &str = "# VI:MP per-server keys (docs/SERVER-KEYS.md): <server key license> <license> <unix seconds>.\n\
+     # A license here comes in only with its server key. Change it with license_link and license_unlink.\n";
+
 #[derive(Default)]
 pub struct Links {
     /// By the server key's license.
     by_key: HashMap<String, Link>,
-    path: Option<PathBuf>,
+    file: Option<Kept>,
 }
 
 fn hex40(s: &str) -> bool {
@@ -64,10 +68,10 @@ pub fn clean(s: &str) -> Option<String> {
 impl Links {
     /// The links in `path` (none if it is not there yet).
     pub fn load(path: &Path) -> Result<Links, String> {
-        let mut links = Links { by_key: HashMap::new(), path: Some(path.to_path_buf()) };
+        let mut links = Links::default();
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(links),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         for (n, line) in text.lines().enumerate() {
@@ -84,12 +88,13 @@ impl Links {
                 _ => return Err(format!("{} line {}: not `<server key license> <license> [unix seconds]`", path.display(), n + 1)),
             }
         }
+        links.file = Some(Kept::new(path, links.text(), |path, e| format!("cannot write {}: {e}", path.display())));
         Ok(links)
     }
 
     /// Whether the links outlive a restart (a file was given).
     pub fn kept(&self) -> bool {
-        self.path.is_some()
+        self.file.is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -100,21 +105,27 @@ impl Links {
         self.by_key.is_empty()
     }
 
-    /// Writes the file again (nothing without one).
-    pub fn save(&self) -> Result<(), String> {
-        let Some(path) = &self.path else { return Ok(()) };
+    /// The file, whole.
+    fn text(&self) -> String {
         let mut rows: Vec<(&String, &Link)> = self.by_key.iter().collect();
         rows.sort_by_key(|(k, l)| (l.since, k.as_str()));
-        let mut text = String::from(
-            "# VI:MP per-server keys (docs/SERVER-KEYS.md): <server key license> <license> <unix seconds>.\n\
-             # A license here comes in only with its server key. Change it with license_link and license_unlink.\n",
-        );
+        let mut text = String::from(HEADER);
         for (k, l) in rows {
             text.push_str(&format!("{k} {} {}\n", l.license, l.since));
         }
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        text
+    }
+
+    /// Writes the file again (nothing without one).
+    fn save(&self) -> Result<(), String> {
+        self.file.as_ref().map_or(Ok(()), |f| f.replace(self.text()))
+    }
+
+    /// Who writes the file from now on. With a thread, an error is told by it and not by `who`, `link` or `unlink`.
+    pub fn set_disk(&mut self, disk: &Disk) {
+        if let Some(file) = &mut self.file {
+            file.set_disk(disk);
+        }
     }
 
     /// Whether some server key is tied to this license.
@@ -145,8 +156,9 @@ impl Links {
                 if self.bound(&l) {
                     return Who::Refused(l);
                 }
+                let line = format!("{ls} {l} {now}\n");
                 self.by_key.insert(ls, Link { license: l.clone(), since: now });
-                if let Err(e) = self.save() {
+                if let Some(Err(e)) = self.file.as_ref().map(|f| f.add(line)) {
                     *saved = Some(e);
                 }
                 Who::Keyed(l, STATE_LINKED)

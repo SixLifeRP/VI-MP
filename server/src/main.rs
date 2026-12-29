@@ -882,6 +882,7 @@ fn main() {
     let sock = Arc::new(sock);
     let traffic = Arc::new(Traffic::default());
     let senders = or_stop("send", Senders::start(&sock, threads_send, &traffic));
+    core.set_disk(&or_stop("files", logging::files()));
     let mut client_logs = client_logs.map(|w| or_stop("client logs", ClientLogWriter::start(w)));
     let (inbox_tx, inbox) = channel::<In>();
     let waiting = Arc::new(AtomicUsize::new(0));
@@ -1122,7 +1123,7 @@ fn end_on_panic() {
         before(p);
         let t = std::thread::current();
         let name = t.name().unwrap_or("");
-        if matches!(name, "main" | "receive" | "voice" | "web" | "disk") || name.starts_with("net-send") {
+        if matches!(name, "main" | "receive" | "voice" | "web" | "disk" | "files") || name.starts_with("net-send") {
             logging::exit(101);
         }
     }));

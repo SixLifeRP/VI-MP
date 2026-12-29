@@ -10,6 +10,8 @@ use std::sync::mpsc::{sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use vimp_server::disk::Disk;
+
 /// The console's lines for the resources (RegisterConsoleListener, GetConsoleBuffer), until the scripts' thread takes them.
 /// With each, whether a console listener is what wrote it: it is not given to them again.
 static TO_SCRIPTS: Mutex<VecDeque<(String, bool)>> = Mutex::new(VecDeque::new());
@@ -32,6 +34,14 @@ enum Job {
 const LINES_MAX: usize = 16_384;
 static WRITER: OnceLock<SyncSender<Job>> = OnceLock::new();
 static LOST: AtomicU64 = AtomicU64::new(0);
+/// What the process waits for before it ends, besides the console.
+static FILES: OnceLock<Disk> = OnceLock::new();
+
+/// Starts the thread that writes the server's files; `exit` lets it finish.
+pub fn files() -> std::io::Result<Disk> {
+    let disk = Disk::start(|e| log(&format!("files: {e} (what changed lasts until the server stops)")))?;
+    Ok(FILES.get_or_init(|| disk).clone())
+}
 
 fn writer() -> &'static SyncSender<Job> {
     WRITER.get_or_init(|| {
@@ -76,8 +86,11 @@ pub fn open(dir: Option<(PathBuf, u64, u64)>) {
     let _ = writer().send(Job::Open(dir));
 }
 
-/// Ends the process once the lines so far are written, waiting for them a moment at the most.
+/// Ends the process once the server's files and the lines so far are written, waiting a moment at the most.
 pub fn exit(code: i32) -> ! {
+    if FILES.get().is_some_and(|f| !f.flush(Duration::from_secs(5))) {
+        log("files: the disk does not follow: the last changes may be lost");
+    }
     let end = Instant::now() + Duration::from_secs(2);
     let (tx, done) = std::sync::mpsc::channel();
     let mut job = Job::Flush(tx);

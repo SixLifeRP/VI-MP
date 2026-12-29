@@ -4,13 +4,13 @@
 //! kept out while the ban is in force. The list lives in memory and, when it was loaded from a path, is written
 //! back to that JSON file on every change. Times are Unix seconds.
 
-use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
 
 use mlua::{Lua, Table, Value};
 
+use crate::disk::{Disk, Kept};
 use crate::luaval;
 
 /// The longest identifier accepted, in characters.
@@ -135,7 +135,7 @@ pub struct Bans {
     list: Vec<Ban>,
     /// The highest number given so far, lifted bans included.
     last_id: u64,
-    file: Option<PathBuf>,
+    file: Option<Kept>,
 }
 
 impl Bans {
@@ -159,7 +159,15 @@ impl Bans {
             }
         };
         let last_id = list.iter().map(|ban| ban.id).max().unwrap_or(0);
-        Ok(Bans { list, last_id, file: Some(path.to_path_buf()) })
+        let file = Kept::new(path, String::new(), |path, e| format!("The ban list {} can't be saved: {e}", path.display()));
+        Ok(Bans { list, last_id, file: Some(file) })
+    }
+
+    /// Who writes the file from now on. With a thread, an error is told by it and not by `add` or `remove`.
+    pub fn set_disk(&mut self, disk: &Disk) {
+        if let Some(file) = &mut self.file {
+            file.set_disk(disk);
+        }
     }
 
     /// Is the list kept in a file?
@@ -231,26 +239,10 @@ impl Bans {
     fn save(&mut self, now: u64) -> Result<(), String> {
         self.list.retain(|ban| ban.active(now));
         match &self.file {
-            Some(path) => replace_file(path, &to_json(&self.list))
-                .map_err(|e| format!("The ban list {} can't be saved: {e}", path.display())),
+            Some(file) => file.replace(to_json(&self.list)),
             None => Ok(()),
         }
     }
-}
-
-/// Puts `text` in `path` in one step: a crash leaves either the old file or the new one, never a part.
-fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut beside = OsString::from(path);
-    beside.push(".tmp");
-    let beside = PathBuf::from(beside);
-    let mut file = File::create(&beside)?;
-    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
-    // Windows doesn't rename a file that is open.
-    drop(file);
-    written.and_then(|()| fs::rename(&beside, path)).inspect_err(|_| {
-        // Only tidying up: the error worth telling is the first one.
-        let _ = fs::remove_file(&beside);
-    })
 }
 
 fn quoted(text: &str) -> String {
@@ -365,6 +357,7 @@ fn number(table: &Table, key: &str) -> Result<Option<u64>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A folder of its own for one test, removed at the end even if the test fails.

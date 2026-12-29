@@ -227,7 +227,7 @@ fn scripts_and_sync_agree_though_neither_waits_for_the_other() {
             print('listener heard ' .. heard)
         end)
     "#;
-    let (_server, addr, lines) = start("agree", script);
+    let (server, addr, lines) = start("agree", script);
     let begun = Instant::now();
     let mut peers = [Peer::new("Ana", addr), Peer::new("Bea", addr), Peer::new("Cid", addr)];
     let mut banned = false;
@@ -263,6 +263,8 @@ fn scripts_and_sync_agree_though_neither_waits_for_the_other() {
     assert!(text.contains("listener heard 0"), "a listener is not given what it caused:\n{text}");
     assert_eq!(text.matches("no player 999").count(), 1, "{text}");
     assert!(text.contains("dropped Bea"), "the ban holds though who gave it left:\n{text}");
+    let bans = fs::read_to_string(server.root.join("bans.json")).unwrap();
+    assert!(bans.contains("vimp:Bea"), "{bans}");
 }
 
 #[test]

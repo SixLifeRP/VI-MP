@@ -10,10 +10,15 @@
 //! name other players. Without server.cfg they last until the server stops.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::disk::{Disk, Kept};
 
 /// The file beside server.cfg.
 pub const FILE: &str = "player-ids.txt";
+
+const HEADER: &str = "# VI:MP player numbers (server/src/uids.rs): <number> <license> <unix seconds first seen>.\n\
+     # A number is never given twice. Scripts see it as the uid:<number> identifier.\n";
 
 #[derive(Default)]
 pub struct Uids {
@@ -21,16 +26,16 @@ pub struct Uids {
     by_license: HashMap<String, (u32, u64)>,
     /// The next number to give.
     next: u32,
-    path: Option<PathBuf>,
+    file: Option<Kept>,
 }
 
 impl Uids {
     /// The numbers in `path` (none if it is not there yet).
     pub fn load(path: &Path) -> Result<Uids, String> {
-        let mut u = Uids { path: Some(path.to_path_buf()), ..Uids::default() };
+        let mut u = Uids::default();
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(u),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         for (n, line) in text.lines().enumerate() {
@@ -53,12 +58,20 @@ impl Uids {
                 _ => return Err(format!("{} line {}: not `<number> <license> [unix seconds]`", path.display(), n + 1)),
             }
         }
+        u.file = Some(Kept::new(path, u.text(), |path, e| format!("cannot write {}: {e}", path.display())));
         Ok(u)
+    }
+
+    /// Who writes the file from now on. With a thread, an error is told by it and not by `assign`.
+    pub fn set_disk(&mut self, disk: &Disk) {
+        if let Some(file) = &mut self.file {
+            file.set_disk(disk);
+        }
     }
 
     /// Whether the numbers outlive a restart (a file was given).
     pub fn kept(&self) -> bool {
-        self.path.is_some()
+        self.file.is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -88,25 +101,21 @@ impl Uids {
         }
         self.next = self.next.checked_add(1)?;
         let n = self.next;
+        // The highest so far, so the file stays in order.
+        let saved = self.file.as_ref().map_or(Ok(()), |f| f.add(format!("{n} {license} {now}\n")));
         self.by_license.insert(license, (n, now));
-        Some((n, true, self.save()))
+        Some((n, true, saved))
     }
 
-    /// Writes the file again (nothing without one).
-    pub fn save(&self) -> Result<(), String> {
-        let Some(path) = &self.path else { return Ok(()) };
+    /// The file, whole.
+    fn text(&self) -> String {
         let mut rows: Vec<(&String, &(u32, u64))> = self.by_license.iter().collect();
         rows.sort_by_key(|(_, (n, _))| *n);
-        let mut text = String::from(
-            "# VI:MP player numbers (server/src/uids.rs): <number> <license> <unix seconds first seen>.\n\
-             # A number is never given twice. Scripts see it as the uid:<number> identifier.\n",
-        );
+        let mut text = String::from(HEADER);
         for (l, (n, since)) in rows {
             text.push_str(&format!("{n} {l} {since}\n"));
         }
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        text
     }
 }
 
@@ -118,6 +127,7 @@ pub fn parse(s: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn lic(c: char) -> String {
         std::iter::repeat_n(c, 40).collect()

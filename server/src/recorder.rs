@@ -3,18 +3,29 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
 
 use vimp_proto::rec::{self, Line};
 use vimp_proto::Pose;
 
+use crate::disk::Disk;
+
 /// The longest a recording runs before it stops by itself (an hour; about 10 MB of a car at 60 poses a second).
 pub const MAX_MS: u64 = 60 * 60 * 1000;
 
+/// What is kept in memory before it goes to the disk's thread.
+const CHUNK: usize = 8 * 1024;
+
 pub struct Recorder {
     pub path: PathBuf,
-    out: BufWriter<File>,
+    file: Arc<File>,
+    disk: Disk,
+    out: Vec<u8>,
+    /// It could not be written, and that was said.
+    failed: Arc<AtomicBool>,
     /// The server's clock at the start; a MOVE's and an EVENT's shared-clock time count from it.
     start: u64,
     /// The entities that have had their `ent` line (and their nodes as they stood).
@@ -31,7 +42,8 @@ pub fn file_name(want: &str) -> Option<String> {
 }
 
 impl Recorder {
-    pub fn start(dir: &Path, file: &str, player: u16, name: &str, now: u64) -> Result<Recorder, String> {
+    /// Makes the file at once, for who asks to know whether it can be; the rest is `disk`'s to write.
+    pub fn start(dir: &Path, file: &str, player: u16, name: &str, now: u64, disk: &Disk) -> Result<Recorder, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let path = dir.join(file);
         // Reserve the normalized name atomically, including across server processes.
@@ -42,9 +54,9 @@ impl Recorder {
                 format!("cannot write recordings/{file}: {e}")
             }
         })?;
-        let mut out = BufWriter::new(f);
-        writeln!(out, "{}", rec::header(player, name, now as u32)).map_err(|e| e.to_string())?;
-        Ok(Recorder { path, out, start: now, seen: BTreeSet::new(), moves: 0, last_flush: now })
+        let out = format!("{}\n", rec::header(player, name, now as u32)).into_bytes();
+        let (file, failed) = (Arc::new(f), Arc::default());
+        Ok(Recorder { path, file, disk: disk.clone(), out, failed, start: now, seen: BTreeSet::new(), moves: 0, last_flush: now })
     }
 
     /// The server's clock now, from the start.
@@ -92,17 +104,34 @@ impl Recorder {
     pub fn flush_due(&mut self, now: u64) {
         if now.saturating_sub(self.last_flush) >= 1000 {
             self.last_flush = now;
-            let _ = self.out.flush();
+            self.write();
         }
     }
 
     pub fn finish(mut self) -> PathBuf {
-        let _ = self.out.flush();
+        self.write();
         self.path
     }
 
+    fn write(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        let (file, failed, path) = (self.file.clone(), self.failed.clone(), self.path.clone());
+        let chunk = std::mem::take(&mut self.out);
+        // An error is the disk's thread's to tell, once a recording.
+        let _ = self.disk.run(move || match (&*file).write_all(&chunk) {
+            Err(e) if !failed.swap(true, Relaxed) => Err(format!("cannot write {}: {e}", path.display())),
+            _ => Ok(()),
+        });
+    }
+
     fn put(&mut self, ms: u64, l: &Line) {
-        let _ = writeln!(self.out, "{}", rec::line(ms, l));
+        self.out.extend_from_slice(rec::line(ms, l).as_bytes());
+        self.out.push(b'\n');
+        if self.out.len() >= CHUNK {
+            self.write();
+        }
     }
 }
 
@@ -122,7 +151,7 @@ mod tests {
     #[test]
     fn a_recording_reads_back_with_its_times_from_the_start() {
         let dir = std::env::temp_dir().join(format!("vimp-rec-test-{}", std::process::id()));
-        let mut r = Recorder::start(&dir, "t.vrec", 3, "Ana", 10_000).unwrap();
+        let mut r = Recorder::start(&dir, "t.vrec", 3, "Ana", 10_000, &Disk::default()).unwrap();
         r.entity(10_000, 3, vimp_proto::ENTITY_PLAYER, vec![(vimp_proto::NODE_VEHICLE, vimp_proto::vehicle(0, 0))].into_iter());
         let p = Pose { pos: [1.0, 2.0, 3.0], heading: 0.5, vel: [0.0; 3], flags: 0, rot: [0.0; 2], spin: None };
         r.pose(3, 10_050, p);
