@@ -252,7 +252,8 @@ entity count, configured tick rate, and peak tick lateness in microseconds over 
 With scripts enabled it adds total script time per second, longest script call, Lua memory, resource count
 and whether the profiler is recording, without starting a recording or collecting its contents.
 
-Samples update once a second from the game loop. `starting` and `stale` (no new sample for three seconds)
+Samples update once a second from the game loop. `starting`, `stale` (no new sample for three seconds)
+and `scripts_held` (a script has held the others for three seconds: players stay in sync, but no one can join)
 return HTTP 503; monitor requests are served independently of game ticks. `degraded` returns HTTP 200 when
 the previous sampling window ended with at least one nominal tick of delay; it is a performance hint, not
 a liveness failure. `ok` means fresh and below that threshold, not that a client has joined or been tested.

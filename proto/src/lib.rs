@@ -1308,6 +1308,11 @@ impl Msg {
         out
     }
 
+    /// Whether a datagram is a `VOICE`, in its session's token or not, from its first bytes alone.
+    pub fn is_voice(dgram: &[u8]) -> bool {
+        dgram.len() > 7 && dgram[..2] == MAGIC && (dgram[2] == VOICE || dgram[2] == TOKEN_WRAP && dgram[7] == VOICE)
+    }
+
     /// Unwraps a `TOKEN_WRAP` datagram into `(token, inner_dgram)`.
     pub fn unwrap_token(dgram: &[u8]) -> Option<(u32, Vec<u8>)> {
         if dgram.len() < 8 || dgram[..2] != MAGIC || dgram[2] != TOKEN_WRAP {

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::resources::{self, external_script, Resource};
 use crate::script::{LuaPreflight, Runtime, StagedScript};
-use crate::{ClientResource, Core};
+use crate::catalog::Clients;
+use crate::ClientResource;
 
 /// The convar that turns on restarting resources whose files change ("1", "true", "on" or "yes").
 pub const AUTORELOAD_CONVAR: &str = "vimp_autoreload";
@@ -340,7 +341,7 @@ impl Manager {
 
     /// Runs `start`, `stop`, `restart`, `ensure` or `refresh` (what `Out::Resource` asks for).
     /// The lines for the console. What the scripts asked for meanwhile stays in `rt` for the caller.
-    pub fn run(&mut self, rt: &mut Runtime, core: &mut Core, verb: &str, name: Option<&str>) -> Vec<String> {
+    pub fn run(&mut self, rt: &mut Runtime, core: &mut dyn Clients, verb: &str, name: Option<&str>) -> Vec<String> {
         let mut log = Vec::new();
         match (verb, name) {
             ("refresh", _) => self.refresh(rt, &mut log),
@@ -373,7 +374,7 @@ impl Manager {
     }
 
     /// Starts `name` and, first, the dependencies that are not started. True if it runs.
-    fn start(&mut self, rt: &mut Runtime, core: &mut Core, name: &str, stack: &mut Vec<String>, failed: &mut HashSet<String>, log: &mut Vec<String>) -> bool {
+    fn start(&mut self, rt: &mut Runtime, core: &mut dyn Clients, name: &str, stack: &mut Vec<String>, failed: &mut HashSet<String>, log: &mut Vec<String>) -> bool {
         if self.is_started(name) {
             return true;
         }
@@ -435,7 +436,7 @@ impl Manager {
 
     /// Stops `name` and, first, the started resources that depend on it (latest first). The
     /// names stopped, in order; empty if it was not started.
-    fn stop(&mut self, rt: &mut Runtime, core: &mut Core, name: &str, log: &mut Vec<String>) -> Vec<String> {
+    fn stop(&mut self, rt: &mut Runtime, core: &mut dyn Clients, name: &str, log: &mut Vec<String>) -> Vec<String> {
         if !self.is_started(name) {
             return Vec::new();
         }
@@ -456,7 +457,7 @@ impl Manager {
 
     /// Stops `name` (and what depends on it), reads it from disk again and starts it, then starts
     /// again the dependents that stopped with it.
-    fn restart(&mut self, rt: &mut Runtime, core: &mut Core, name: &str, log: &mut Vec<String>) {
+    fn restart(&mut self, rt: &mut Runtime, core: &mut dyn Clients, name: &str, log: &mut Vec<String>) {
         let stopped = self.stop(rt, core, name, log);
         // A dependent must not retry a vetoed start in this same restart operation.
         let mut failed = HashSet::new();
@@ -466,7 +467,7 @@ impl Manager {
     }
 
 
-    fn autorestart(&mut self, rt: &mut Runtime, core: &mut Core, name: &str, log: &mut Vec<String>) {
+    fn autorestart(&mut self, rt: &mut Runtime, core: &mut dyn Clients, name: &str, log: &mut Vec<String>) {
         // Use the *old* graph to decide who would be stopped; check the proposed graph before stopping any of them.
         let mut affected = HashSet::from([name.to_string()]);
         loop {
@@ -545,7 +546,7 @@ impl Manager {
     /// With `vimp_autoreload` on: restarts each started resource whose files changed and then
     /// stayed unchanged for `SETTLE`. Call it often (every loop); it looks at the disk at most
     /// every `POLL_EVERY`. The lines for the console.
-    pub fn poll(&mut self, rt: &mut Runtime, core: &mut Core, now: Instant) -> Vec<String> {
+    pub fn poll(&mut self, rt: &mut Runtime, core: &mut dyn Clients, now: Instant) -> Vec<String> {
         let mut log = Vec::new();
         let on = rt.convar(AUTORELOAD_CONVAR).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
         if on != self.watch.on {
@@ -592,7 +593,7 @@ impl Manager {
 mod tests {
     use super::*;
     use crate::script::Out;
-    use crate::Config;
+    use crate::{Config, Core};
     use std::collections::HashMap;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -978,7 +979,7 @@ local =", "s.lua"),
         assert!(log.iter().any(|l| l.contains("base: kept running: base: c.lua")), "{log:?}");
         assert!(rt.is_started("base") && rt.is_started("user"));
         assert_eq!(core.client_resource_names(), vec!["base", "user"]);
-        assert_eq!(core.client_resources[0].files[0].2.as_slice(), b"-- client v1");
+        assert_eq!(core.catalog.res[0].files[0].2.as_slice(), b"-- client v1");
         prints(&mut rt); // User's fixed edit may have independently restarted it.
         write(&root, "base/c.lua", "-- fixed client");
 
@@ -1028,7 +1029,7 @@ client_script 'client.lua'");
         let p = prints(&mut rt);
         assert_eq!(p, ["[live] right server bytes"], "{p:?}");
         assert_eq!(std::fs::read_to_string(root.join("live/client.lua")).unwrap(), "-- wrong client bytes");
-        assert_eq!(core.client_resources[0].files[0].2.as_slice(), b"-- right client bytes");
+        assert_eq!(core.catalog.res[0].files[0].2.as_slice(), b"-- right client bytes");
         std::fs::remove_dir_all(root).unwrap();
     }
 

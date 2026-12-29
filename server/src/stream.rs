@@ -72,7 +72,7 @@ impl Default for Limits {
 }
 
 /// What a file's hash was, by (path, size, modified time): a resource restart does not read gigabytes again.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct HashCache {
     known: HashMap<PathBuf, (u64, Option<SystemTime>, [u8; 32])>,
 }

@@ -10,6 +10,7 @@ pub mod ace;
 pub mod admin;
 pub mod bans;
 pub mod bridge;
+pub mod catalog;
 pub mod colshapes;
 pub mod combat;
 pub mod crime;
@@ -41,13 +42,14 @@ pub mod spatial;
 pub mod resources;
 pub mod script;
 pub mod stream;
+pub mod threads;
 pub mod vehicle_list;
+pub mod voice;
 pub mod sync;
 pub mod traffic;
 mod trains;
 mod tuning;
 pub mod uids;
-pub mod udprecv;
 pub mod upnp;
 mod vehicle_snapshot;
 pub mod world;
@@ -63,7 +65,7 @@ use vimp_proto::{blob, latent, seal, session, sha256};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
     DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
-    NODE_HEALTH, NODE_PLATE, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
+    NODE_HEALTH, NODE_PLATE, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VERSION,
 };
 
 pub const TICK_HZ: u16 = DEFAULT_TICK_HZ;
@@ -258,6 +260,11 @@ pub struct Config {
     /// the ones before. Also waits for the next datagram no longer than until the next tick (a tick could be 5 ms
     /// late). 1: one a pass and a 5 ms wait, as before.
     pub recv_batch: usize,
+    /// vimp_threads_send: threads that send datagrams (`threads::Senders`).
+    pub threads_send: usize,
+    /// vimp_threads_streamer: the most threads that work out each tick who sees what and what each player is sent. One
+    /// here; vimp-server sets both by the machine (`threads::default_for`). What is sent is the same with any number.
+    pub threads_streamer: usize,
     /// vimp_min_client_version: the least client version let in. A client that says none in its HELLO (before
     /// 0.2.9-beta.2) is older. The 12-13 test of 0.2.9-beta.1 had a player on 0.2.8 among betas, without their fixes.
     /// vimp-server sets it to its own version unless server.cfg says otherwise ("off": anyone); None here: anyone.
@@ -336,6 +343,8 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             recv_batch: 64,
+            threads_send: 1,
+            threads_streamer: 1,
             min_client: None,
             server_keys: true,
             worldsync: false,
@@ -386,10 +395,7 @@ impl Config {
 /// What `step` fills for one player at a time, kept between ticks so each tick starts with room.
 #[derive(Default)]
 struct TickScratch {
-    ids: Vec<u16>,
     cand: Vec<u16>,
-    /// Entities with their own radius can be outside the observer's grid search.
-    custom_range: Vec<u16>,
     moved: Vec<Moved>,
     scope_in: Vec<u16>,
     scope_out: Vec<u16>,
@@ -466,6 +472,8 @@ struct Player {
     latent_in: latent::Inbox,
     /// It said it runs scripts (HELLO_SCRIPTS): it may be sent blobs.
     scripts: bool,
+    /// Every started resource was sent to them (`send_resources`): from then on they get each start and stop.
+    resources: bool,
     /// It said it keeps resource files on disk (HELLO_CACHE): it is sent KIND_FILE_REF, and the files it asks for.
     cache: bool,
     js: bool,
@@ -489,17 +497,13 @@ struct Player {
     stream_checked: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
-    /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
-    /// (the second it counts, frames in it).
+    /// Voice: the channel this player is in (0: none) and the ones they listen to.
     voice_channel: i32,
-    voice_listens: HashSet<i32>,
-    voice_window: (u64, u32),
+    voice_listens: Arc<HashSet<i32>>,
     /// Muted by a server script (MumbleSetPlayerMuted): their voice goes to no one.
     voice_muted: bool,
     /// Blocks ordinary chat for this connection.
     chat_muted: bool,
-    /// When this player was last told what became of its voice (VOICE_ACK).
-    voice_ack_at: u64,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
     license: Option<String>,
     /// The number its license keeps on this server (uids.rs); None without a license.
@@ -1059,13 +1063,10 @@ pub struct Core {
     /// Lines for the console, for the caller to take.
     pub log: Vec<String>,
     /// The client side of the started resources, in start order: their files, then they start.
-    client_resources: Vec<ClientResource>,
+    catalog: catalog::Catalog,
     files: Arc<FileIndex>,
     /// The streamed files of the started resources (stream.rs), for HTTP and HELLO_STREAM.
     stream: Arc<stream::StreamIndex>,
-    stream_hashes: stream::HashCache,
-    /// The key the client files are sealed with for the cache and HTTP (`set_file_key`); None: they go plain.
-    file_key: Option<[u8; 32]>,
     /// The secret halves of the players' session keys come from here (KIND_HELLO_SEAL); None: no random source, and
     /// HELLO_SEAL goes unanswered (the client takes KIND_FILE_KEY as from an older server).
     seal_rng: Option<SealRng>,
@@ -1095,14 +1096,18 @@ pub struct Core {
     pub limits: ratelimit::EventLimits,
     /// MOVE / NODE / unauthenticated-reply limits (see `Config::flood`).
     pub flood: ratelimit::Flood,
-    /// Buffers the tick reuses.
-    scratch: TickScratch,
+    /// Buffers the tick reuses: one for each thread it runs on.
+    scratch: Vec<TickScratch>,
+    custom_range: Vec<u16>,
     /// Entities by place (rebuilt each tick that has enough of them); `grid_min`: how many entities make it worth it.
     grid: spatial::Grid,
     pub grid_min: usize,
     /// Inverse of `Player::sees`: the players that see each entity, as of the last tick (a player that stopped seeing
     /// one since may still be listed: check `sees`). Ascending.
     seers: HashMap<u16, Vec<u16>>,
+    /// The relay of the VOICE datagrams given to `on_datagram` (the server gives them to its voice thread instead).
+    voice: voice::Relay,
+    voice_news: bool,
     kicked: HashMap<SocketAddr, Kicked>,
     /// `quit [reason]` was asked for (admin.rs): main.rs puts everyone out and stops the server.
     quit: Option<String>,
@@ -1228,11 +1233,9 @@ impl Core {
             relay_due: None,
             hurt_queued: false,
             log: Vec::new(),
-            client_resources: Vec::new(),
+            catalog: catalog::Catalog::default(),
             files: Arc::new(FileIndex::default()),
             stream: Arc::new(stream::StreamIndex::default()),
-            stream_hashes: stream::HashCache::default(),
-            file_key: None,
             seal_rng: os_random().map(SealRng::new),
             script_in: Vec::new(),
             tuning_asks: Vec::new(),
@@ -1249,10 +1252,13 @@ impl Core {
             integrity_asked: HashSet::new(),
             limits: ratelimit::EventLimits::default(),
             flood: ratelimit::Flood::new(cfg_flood),
-            scratch: TickScratch::default(),
+            scratch: Vec::new(),
+            custom_range: Vec::new(),
             grid: spatial::Grid::default(),
             grid_min: spatial::GRID_MIN_ENTITIES,
             seers: HashMap::new(),
+            voice: voice::Relay::default(),
+            voice_news: false,
             kicked: HashMap::new(),
             quit: None,
             ask: false,
@@ -1712,11 +1718,7 @@ impl Core {
     }
 
     fn send_player_raw(&mut self, addr: SocketAddr, token: u32, dgram: Vec<u8>) {
-        if token != 0 {
-            self.out.push((addr, Msg::wrap_token(token, &dgram)));
-        } else {
-            self.out.push((addr, dgram));
-        }
+        self.out.push((addr, with_token(token, dgram)));
     }
 
     fn next_session_token(&mut self) -> u32 {
@@ -1746,17 +1748,21 @@ impl Core {
         self.players.len()
     }
 
+    /// Whether `id` is a player, a connection or an entity now.
+    pub fn id_in_use(&self, id: u16) -> bool {
+        self.entities.contains_key(&id) || self.players.contains_key(&id) || self.pending.contains_key(&id)
+    }
+
     pub fn player_names(&self) -> Vec<String> {
         self.players.iter().map(|(id, p)| format!("{}#{id}", p.name)).collect()
     }
 
     /// The client side of every started resource: (resource, its files). Players that run scripts
     /// get them when they say so, and those already in get them now.
-    pub fn set_client_resources(&mut self, mut res: Vec<ClientResource>) {
-        res.iter_mut().for_each(|c| c.prepare(self.file_key.as_ref()));
-        self.client_resources = res;
-        self.files = Arc::new(FileIndex::of(&self.client_resources));
-        self.reindex_stream();
+    pub fn set_client_resources(&mut self, res: Vec<ClientResource>) {
+        self.catalog.limits = self.cfg.stream_limits;
+        let ix = self.catalog.set(res);
+        self.put_indexes(ix);
         let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
         for id in ids {
             self.send_resources(id);
@@ -1766,47 +1772,62 @@ impl Core {
     /// Every client file of the started resources, each resource followed by its START.
     pub fn send_resources(&mut self, id: u16) {
         let Some(p) = self.players.get_mut(&id) else { return };
-        for cr in &self.client_resources {
-            push_resource(p, cr, self.file_key.as_ref());
+        p.resources = true;
+        for cr in &self.catalog.res {
+            push_resource(p, cr, self.catalog.key.as_ref());
         }
     }
 
     /// A resource started (or started again) while the server runs: it takes the place of the
     /// one of the same name, or goes last, and every player that runs scripts gets its files and
     /// START now. Players who join later get this version.
-    pub fn start_client_resource(&mut self, mut cr: ClientResource) {
-        cr.prepare(self.file_key.as_ref());
-        for p in self.players.values_mut().filter(|p| p.scripts) {
-            push_resource(p, &cr, self.file_key.as_ref());
+    pub fn start_client_resource(&mut self, cr: ClientResource) {
+        self.catalog.limits = self.cfg.stream_limits;
+        let (cr, ix) = self.catalog.start(cr);
+        self.client_resource_started(cr, ix);
+    }
+
+    /// `start_client_resource` with what a `Catalog` of the caller (`catalog`) made of it.
+    pub fn client_resource_started(&mut self, cr: ClientResource, ix: catalog::Indexes) {
+        // (One whose game just said it runs scripts gets every resource soon, in order: `send_resources`.)
+        for p in self.players.values_mut().filter(|p| p.resources) {
+            push_resource(p, &cr, self.catalog.key.as_ref());
         }
-        match self.client_resources.iter_mut().find(|c| c.name == cr.name) {
-            Some(c) => *c = cr,
-            None => self.client_resources.push(cr),
-        }
-        self.files = Arc::new(FileIndex::of(&self.client_resources));
-        self.reindex_stream();
+        self.catalog.place(cr);
+        self.put_indexes(ix);
     }
 
     /// A resource stopped: players that run scripts get its STOP, and players who join later do
     /// not get it. False if it was not there.
     pub fn stop_client_resource(&mut self, name: &str) -> bool {
-        let Some(i) = self.client_resources.iter().position(|c| c.name == name) else { return false };
-        self.client_resources.remove(i);
-        self.files = Arc::new(FileIndex::of(&self.client_resources));
-        self.reindex_stream();
-        self.send_blob(-1, blob::KIND_STOP, &blob::stop(name));
+        self.catalog.limits = self.cfg.stream_limits;
+        let Some(ix) = self.catalog.stop(name) else { return false };
+        self.client_resource_stopped(name, ix);
         true
+    }
+
+    /// `stop_client_resource`, likewise.
+    pub fn client_resource_stopped(&mut self, name: &str, ix: catalog::Indexes) {
+        self.catalog.remove(name);
+        self.put_indexes(ix);
+        let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.resources).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.send_blob(id as i32, blob::KIND_STOP, &blob::stop(name));
+        }
     }
 
     /// The key the client files are sealed with for the players' cache and HTTP (seal): set before the resources.
     /// Kept across restarts (main.rs: resources.key), so the players' caches stay good.
     pub fn set_file_key(&mut self, key: [u8; 32]) {
-        self.file_key = Some(key);
-        for c in &mut self.client_resources {
-            c.cached.clear();
-            c.prepare(Some(&key));
-        }
-        self.files = Arc::new(FileIndex::of(&self.client_resources));
+        self.catalog.set_key(key);
+        self.files = Arc::new(FileIndex::of(&self.catalog.res));
+    }
+
+    /// The started resources' client side, for a caller that prepares the next ones itself.
+    pub fn catalog(&self) -> catalog::Catalog {
+        let mut c = self.catalog.clone();
+        c.limits = self.cfg.stream_limits;
+        c
     }
 
     /// sv_password, for HTTP (`http::Info::password`): the client files need it too.
@@ -1814,20 +1835,12 @@ impl Core {
         self.cfg.password.clone().filter(|p| !p.is_empty())
     }
 
-    /// The streamed files again (the `stream/` folders of the started resources), after the started resources changed. Players already in keep what
+    /// The files of the started resources, and their streamed ones, after they changed. Players already in keep what
     /// they loaded: a changed list reaches them when they join again.
-    fn reindex_stream(&mut self) {
-        let res: Vec<(String, std::path::PathBuf)> = self
-            .client_resources
-            .iter()
-            .filter(|c| !c.dir.as_os_str().is_empty())
-            .map(|c| (c.name.clone(), c.dir.clone()))
-            .collect();
-        let mut log = Vec::new();
-        let next = stream::StreamIndex::build(&res, self.cfg.stream_limits, &mut self.stream_hashes, &mut log);
-        for l in log {
-            self.log.push(l);
-        }
+    fn put_indexes(&mut self, ix: catalog::Indexes) {
+        let catalog::Indexes { files, stream: next, log } = ix;
+        self.files = files;
+        self.log.extend(log);
         if next.revision != self.stream.revision {
             if next.revision.is_some() {
                 self.log.push(format!(
@@ -1868,7 +1881,7 @@ impl Core {
 
     /// The names of the resources clients get, in start order.
     pub fn client_resource_names(&self) -> Vec<String> {
-        self.client_resources.iter().map(|c| c.name.clone()).collect()
+        self.catalog.res.iter().map(|c| c.name.clone()).collect()
     }
 
     /// TriggerClientEvent: to player `target`, or to every player that runs scripts with -1.
@@ -2053,6 +2066,7 @@ impl Core {
             return true;
         }
         p.bucket = bucket;
+        self.voice_news = true;
         if let Some(e) = self.entities.get_mut(&id) {
             e.bucket = bucket;
         }
@@ -2511,10 +2525,13 @@ impl Core {
             (Msg::VoiceState { channel, listens }, Some(id)) => {
                 let p = self.players.get_mut(&id).unwrap();
                 p.voice_channel = channel;
-                p.voice_listens = listens.into_iter().filter(|&c| c != 0).collect();
+                p.voice_listens = Arc::new(listens.into_iter().filter(|&c| c != 0).collect());
+                self.voice_news = true;
             }
-            (Msg::Voice { seq, flags, range, channels, players, data }, Some(id)) => {
-                self.voice(id, now, seq, flags, range, &channels, &players, data)
+            (Msg::Voice { seq, flags, range, channels, players, data }, Some(_)) => {
+                let room = self.voice_room();
+                let frame = voice::Frame { seq, flags, range, channels: &channels, players: &players, data };
+                self.voice.frame(&room, from, now, frame, &mut self.out);
             }
             _ => {}
         }
@@ -2534,6 +2551,11 @@ impl Core {
             self.flush_reliable(now, None);
         }
         self.global_blips_step(now);
+    }
+
+    /// When `poll` has a batch of poses to send, on the clock it is given; None: none waits.
+    pub fn next_batch(&self) -> Option<u64> {
+        self.relay_due
     }
 
     fn global_blips_step(&mut self, now: u64) {
@@ -2707,71 +2729,38 @@ impl Core {
         }
     }
 
-    /// A frame of `id`'s voice, to the members of `channels` and those listening to them, to
-    /// `players`, and with VF_PROXIMITY to everyone within `range` metres.
-    #[allow(clippy::too_many_arguments)]
-    fn voice(&mut self, id: u16, now: u64, seq: u16, flags: u8, range: f32, channels: &[i32], players: &[u16], data: Vec<u8>) {
-        let p = self.players.get_mut(&id).unwrap();
-        let second = now / 1000;
-        if p.voice_window.0 != second {
-            p.voice_window = (second, 0);
-        }
-        p.voice_window.1 += 1;
-        if p.voice_window.1 > MAX_VOICE_PER_S || data.is_empty() {
-            return;
-        }
-        if p.voice_muted {
-            self.voice_ack(id, now, seq, 0, VA_MUTED);
-            return;
-        }
-        let range = range.clamp(0.0, MAX_VOICE_RANGE);
-        let here = self.player_pos(id);
-        // Nearness counts only within the speaker's routing bucket: a player in another one does not see the speaker,
-        // so does not hear them either. A channel or a player the script names reaches across buckets (a call, a radio).
-        let bucket = self.players.get(&id).map_or(entities::DEFAULT_BUCKET, |p| p.bucket);
-        let mut to = Vec::new();
-        for (&rid, r) in &self.players {
-            if rid == id {
-                continue;
-            }
-            let by_channel = channels.iter().any(|&c| c != 0 && (r.voice_channel == c || r.voice_listens.contains(&c)));
-            let near = flags & VF_PROXIMITY != 0
-                && r.bucket == bucket
-                && match (here, self.player_pos(rid)) {
-                    (Some(a), Some(b)) => {
-                        let within = |b: [f32; 3]| combat::dist(a, b) <= range;
-                        within(b) || self.watched_pose(rid).is_some_and(|w| within(w.pos))
-                    }
-                    _ => false,
-                };
-            if by_channel || players.contains(&rid) || near {
-                to.push(r.addr);
-            }
-        }
-        let heard_by = to.len().min(u16::MAX as usize) as u16;
-        let m = Msg::VoiceFrom { from: id, seq, range, data }.encode();
-        for addr in to {
-            self.out.push((addr, m.clone()));
-        }
-        self.voice_ack(id, now, seq, heard_by, 0);
+    /// What the voice relay needs to know of every player (`voice::Room`), as of now.
+    pub fn voice_room(&self) -> voice::Room {
+        voice::Room::new(
+            self.players
+                .iter()
+                .map(|(&id, p)| voice::Ear {
+                    id,
+                    addr: p.addr,
+                    token: p.session_token,
+                    token_active: p.token_active,
+                    bucket: p.bucket,
+                    pos: self.player_pos(id),
+                    watched: self.watched_pose(id).map(|w| w.pos),
+                    channel: p.voice_channel,
+                    listens: p.voice_listens.clone(),
+                    muted: p.voice_muted,
+                    last_seen: p.last_seen.clone(),
+                })
+                .collect(),
+        )
     }
 
-    /// Tells a speaker that its voice arrives and how many players it went to, four times a second
-    /// while it talks: its client shows it, so the speaker knows they are heard.
-    fn voice_ack(&mut self, id: u16, now: u64, seq: u16, heard_by: u16, flags: u8) {
-        let Some(p) = self.players.get_mut(&id) else { return };
-        if now.saturating_sub(p.voice_ack_at) < VOICE_ACK_MS && p.voice_ack_at != 0 {
-            return;
-        }
-        p.voice_ack_at = now;
-        let addr = p.addr;
-        self.out.push((addr, Msg::VoiceAck { seq, heard_by, flags }.encode()));
+    /// Whether something `voice_room` says changed since the last call, other than where players are.
+    pub fn take_voice_news(&mut self) -> bool {
+        std::mem::take(&mut self.voice_news)
     }
 
     /// Server scripts mute a player's voice for everyone (MumbleSetPlayerMuted).
     pub fn set_voice_muted(&mut self, id: u16, muted: bool) {
         if let Some(p) = self.players.get_mut(&id) {
             p.voice_muted = muted;
+            self.voice_news = true;
         }
     }
 
@@ -2784,12 +2773,19 @@ impl Core {
 
     /// Reject ordinary chat from a muted player, including a line queued before the mute.
     pub fn reject_muted_chat(&mut self, id: u16) -> bool {
-        if self.players.get(&id).is_some_and(|p| p.chat_muted) {
-            self.chat_to(id, 0, "", "Your chat is muted.");
-            true
-        } else {
-            false
+        let muted = self.chat_muted(id);
+        if muted {
+            self.tell_chat_muted(id);
         }
+        muted
+    }
+
+    pub fn chat_muted(&self, id: u16) -> bool {
+        self.players.get(&id).is_some_and(|p| p.chat_muted)
+    }
+
+    pub fn tell_chat_muted(&mut self, id: u16) {
+        self.chat_to(id, 0, "", "Your chat is muted.");
     }
 
     /// WELCOME, repeating the session number of the player's HELLO (an older client sent none: none back).
@@ -2898,6 +2894,7 @@ impl Core {
         tx.bulk_window = self.cfg.bulk_window.max(8);
         // The player can leave before the runtime drains this batch. Queue the clock with the join.
         let last_seen = LastSeen::new(now);
+        self.voice_news = true;
         self.players.insert(
             id,
             Player {
@@ -2925,6 +2922,7 @@ impl Core {
                 latent_out: latent::Outbox::default(),
                 latent_in: latent::Inbox::default(),
                 scripts: false,
+                resources: false,
                 cache: false,
                 js: false,
                 cs: false,
@@ -2938,11 +2936,9 @@ impl Core {
                 stream_checked: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
-                voice_listens: HashSet::new(),
-                voice_window: (0, 0),
+                voice_listens: Arc::default(),
                 voice_muted: false,
                 chat_muted: false,
-                voice_ack_at: 0,
                 license,
                 uid,
                 vehicles: false,
@@ -3048,8 +3044,12 @@ impl Core {
 
     /// Whether a hit of player `from` on entity `net` (a player or a vehicle) is a cancelled explosion's.
     pub fn hit_of_canceled_explosion(&self, from: u16, net: u16) -> bool {
-        let at = if self.players.contains_key(&net) { self.player_pos(net) } else { self.entities.get(&net).and_then(|e| e.pose).map(|(_, p)| p.pos) };
-        at.is_some_and(|at| self.explosions.was_canceled(self.now, from, at))
+        self.place_of_hit(net).is_some_and(|at| self.explosions.was_canceled(self.now, from, at))
+    }
+
+    /// Where a player or a vehicle that was hit is.
+    pub fn place_of_hit(&self, net: u16) -> Option<[f32; 3]> {
+        if self.players.contains_key(&net) { self.player_pos(net) } else { self.entities.get(&net).and_then(|e| e.pose).map(|(_, p)| p.pos) }
     }
 
     /// `Entity::flying` of every entity: aircraft their owner's game says fly (AIRCRAFT) with someone at the controls, and
@@ -3318,7 +3318,7 @@ impl Core {
                         if !p.offered.remove(&(r.clone(), path.clone(), sha)) {
                             return;
                         }
-                        let found = self.client_resources.iter().filter(|c| c.name == r).find_map(|c| {
+                        let found = self.catalog.res.iter().filter(|c| c.name == r).find_map(|c| {
                             c.files
                                 .iter()
                                 .zip(&c.cached)
@@ -3328,7 +3328,7 @@ impl Core {
                         // A client with a session key holds the file key only under it: the file goes sealed, as
                         // the cache keeps it. Without a file key, `cached` is the plain file and it goes whole.
                         if let Some((bytes, sealed)) = found {
-                            if p.session_key.is_some() && self.file_key.is_some() {
+                            if p.session_key.is_some() && self.catalog.key.is_some() {
                                 push_blob(&mut p.tx, blob::KIND_FILE_SEALED, &blob::file(&r, &path, &sealed));
                             } else {
                                 push_blob(&mut p.tx, blob::KIND_FILE, &blob::file(&r, &path, &bytes));
@@ -3477,6 +3477,7 @@ impl Core {
                             if let Some(p) = self.players.get_mut(&id) {
                                 p.net_caps = agreed;
                                 p.session_token = tok;
+                                self.voice_news = true;
                             }
                             self.blob_to(id, blob::KIND_HELLO_NET, &blob::hello_net(agreed, tok));
                         }
@@ -4512,6 +4513,7 @@ impl Core {
     pub fn drop_player(&mut self, id: u16, why: &str) {
         let key = self.pvp_key(id);
         let Some(p) = self.players.remove(&id) else { return };
+        self.voice_news = true;
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.limits.forget(id);
@@ -5447,237 +5449,309 @@ impl Core {
             self.log.push(format!("objects: {} tracked ({} accepted, {} deduped, {} refused)", self.world_objects.len(), o.0, o.1, o.2));
         }
 
-        // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
-        let mut sc = std::mem::take(&mut self.scratch);
-        sc.ids.clear();
-        sc.ids.extend(self.players.keys().copied());
         self.mark_flying();
         // Entities by place, for who is in range of whom (a world of few entities is scanned as it was).
         let grid_on = self.entities.len() >= self.grid_min;
+        // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
+        let mut custom_range = std::mem::take(&mut self.custom_range);
+        custom_range.clear();
         if grid_on {
             // Check custom radii separately so one far-visible entity does not widen every grid search.
-            sc.custom_range.clear();
             self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| {
                 let (_, pose) = e.pose?;
                 if e.culling_radius.is_some() || e.flying {
-                    sc.custom_range.push(net);
+                    custom_range.push(net);
                     return None;
                 }
                 Some((net, pose.pos))
             }));
         }
-        for k in 0..sc.ids.len() {
-            let id = sc.ids[k];
-            let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
-            let watched = self.watched_pose(id);
-            let my_bucket = self.players.get(&id).map(|p| p.bucket).unwrap_or(entities::DEFAULT_BUCKET);
-            let p = self.players.get_mut(&id).unwrap();
-            if p.plates == PlateSync::Waiting && p.tx.bulk_waiting() == 0 {
-                p.hello_plates(id, &self.entities);
-            }
-            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand, custom_range, .. } = &mut sc;
-            moved.clear();
-            scope_in.clear();
-            scope_out.clear();
-            prio_cands.clear();
-            prio_flat.clear();
-            prio_range.clear();
-            let mut sees = std::mem::take(&mut p.sees_spare);
-            sees.clear();
-            // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
-            // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
-            cand.clear();
-            let rin = p.culling_radius.unwrap_or(self.cfg.range_in);
-            let rout = p.culling_radius.map_or(self.cfg.range_out, |r| r + RANGE_HYSTERESIS);
-            // Resources can ask for map-wide ranges. A scan bounds the work by the entity count.
-            match (me, grid_on && rin <= MAX_RANGE) {
-                (Some(m), true) => {
-                    self.grid.near(m.pos, rout * rout, cand);
-                    if let Some(w) = watched {
-                        self.grid.near(w.pos, rout * rout, cand);
-                    }
-                    if watched.is_some() || !custom_range.is_empty() {
-                        cand.extend_from_slice(custom_range);
-                        cand.sort_unstable();
-                        cand.dedup();
-                    }
-                }
-                _ => cand.extend(self.entities.keys().copied()),
-            }
-            for &net in cand.iter() {
-                let Some(e) = self.entities.get(&net) else { continue };
-                let Some((t, pose)) = e.pose else { continue };
-                if e.owner == id {
-                    continue;
-                }
-                if e.bucket != my_bucket {
-                    continue;
-                }
-                // A player with no pose yet sees everyone; then within range, with hysteresis.
-                // How near it is to them, or to the player they watch.
-                let near = me.map(|me| me.dist2(&pose).min(watched.map_or(f32::INFINITY, |w| w.dist2(&pose))));
-                // A script's word for the entity, then for the observer; then how far an aircraft is seen.
-                let own = e.culling_radius.or_else(|| (e.flying && p.culling_radius.is_none()).then(|| self.cfg.aircraft_range.max(rin)));
-                let radius = if p.sees.contains(&net) {
-                    own.map_or(rout, |r| r + RANGE_HYSTERESIS)
-                } else {
-                    own.unwrap_or(rin)
-                };
-                let keep = near.is_none_or(|d| d <= radius * radius);
-                if !keep {
-                    continue;
-                }
-                sees.insert(net);
-                let dist_sq = near.unwrap_or(0.0);
-                // relay_instant: this tick's newest pose already reached the players who saw the entity.
-                let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
-                // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
-                // time order and ignores a repeat; an older client does the same); which go now is the priority
-                // accumulator's call, below.
-                if !relayed {
-                    let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
-                    let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
-                    prio_cands.push((net, e.kind, dist_sq, speed, parked));
-                    let start = prio_flat.len();
-                    for &(ft, fpose) in &e.fresh {
-                        prio_flat.push(Moved { net, t: ft, pose: fpose });
-                    }
-                    prio_flat.push(Moved { net, t, pose });
-                    prio_range.insert(net, (start, prio_flat.len()));
-                }
-                if !p.sees.contains(&net) {
-                    if e.kind == ENTITY_PLAYER && net != id {
-                        scope_in.push(net);
-                    }
-                    if p.scripts {
-                        self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
-                    }
-                    // Coming into range: the entity and everything known of it, in that order.
-                    if e.kind == ENTITY_PLAYER && p.net_caps & blob::NET_PLAYER_BASELINE != 0 {
-                        // Actual player MOVEs have no spin; do not include the vehicle-only tail in the baseline.
-                        p.tx.push(Item::PlayerBaseline { net, t, pose: vimp_proto::Pose { spin: None, ..pose } });
-                    } else {
-                        p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
-                    }
-                    for (&node, (version, data)) in &e.nodes {
-                        if node == NODE_PLATE && !p.takes_plate(data) {
-                            continue;
-                        }
-                        p.tx.push(Item::Node { net, node, version: *version, data: data.clone() });
-                    }
-                    // Fighting now: seen at once, not when its game next says so.
-                    if let Some(data) = e.fight.goes_on(now) {
-                        p.tx.push(Item::Event { net, t: now as u32, event: vimp_proto::EVENT_MELEE, data });
-                    }
-                    if p.vehicles && e.kind == ENTITY_VEHICLE {
-                        p.queue_vehicle_snapshots(net, e);
-                        let mut bodies = vec![(blob::KIND_OWNER, blob::owner(net, e.owner, e.epoch, 0))];
-                        for (&s, &(h, _, _)) in &e.seats {
-                            bodies.push((blob::KIND_SEAT, blob::seat(net, s, h, blob::SEAT_OK)));
-                        }
-                        for (k, b) in bodies {
-                            for it in blob::split(k, &b) {
-                                p.tx.push(it);
-                            }
-                        }
-                    }
-                }
-            }
-            let mut gone: Vec<u16> = p.sees.difference(&sees).copied().collect();
-            gone.sort_unstable();
-            for net in gone {
-                p.tx.push(Item::Gone { net });
-                vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
-                self.rate_next.remove(&(id, net));
-                p.prio.forget(net);
-                if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
-                    scope_out.push(net);
-                }
-            }
-            p.sees_spare = std::mem::replace(&mut p.sees, sees);
-            p.send_vehicle_snapshots(id, &self.entities);
-            if !prio_cands.is_empty() {
-                let entry_bytes = if (p.net_caps & blob::NET_QUANT) != 0 { 24 } else { 43 };
-                let budget_bytes = if self.cfg.net_budget_kbps > 0 {
-                    (self.cfg.net_budget_kbps as usize * 125) / self.cfg.tick_hz.max(1) as usize
-                } else {
-                    0
-                };
-                for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes) {
-                    if let Some((a, b)) = prio_range.remove(&net) {
-                        moved.extend_from_slice(&prio_flat[a..b]);
-                    }
-                }
-            }
-            for &other in scope_in.iter() {
-                self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });
-            }
-            for &other in scope_out.iter() {
-                self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: false });
-            }
-            // The next pieces of its latent events, behind what is already waiting.
-            for piece in p.latent_out.pump(now, p.tx.unacked()) {
-                for it in blob::split(blob::KIND_LATENT, &piece) {
-                    p.tx.push(it);
-                }
-            }
-            let addr = p.addr;
-            let tok = p.session_token;
-            let use_batch = (p.net_caps & blob::NET_BATCH) != 0;
-            let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
-            let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
-            let mut out: Vec<Vec<u8>> = Vec::new();
-            let mut ack_opt = (use_batch && p.rx.is_ack_due()).then(|| p.rx.ack_pair());
-            if use_quant {
-                if ack_opt.is_some() {
-                    p.rx.clear_ack_due();
-                }
-                p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
-                let qseq = p.quant_seq;
-                out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, moved, ack_opt.take(), max_dgram));
-            } else {
-                if moved.is_empty() {
-                    if ack_opt.is_some() {
-                        p.rx.clear_ack_due();
-                    }
-                    out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
-                }
-                let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
-                for chunk in vimp_proto::snapshot_chunks(moved, PER_PACKET, cap) {
-                    if ack_opt.is_some() {
-                        p.rx.clear_ack_due();
-                    }
-                    out.push(Msg::snapshot_with_ack(self.tick, chunk, ack_opt.take()));
-                }
-            }
-            if use_batch {
-                let (upto, mask) = p.rx.ack_pair();
-                let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
-                if !batches.is_empty() {
-                    p.rx.clear_ack_due();
-                    for m in batches {
-                        out.push(m.encode());
-                    }
-                }
-            } else {
-                for m in p.tx.due(now, 64) {
-                    out.push(m.encode());
-                }
-            }
-            if let Some(a) = p.rx.take_ack() {
-                out.push(a.encode());
-            }
-            for d in out {
-                self.send_player_raw(addr, tok, d);
+        let watched: Vec<Option<Pose>> = self.players.keys().map(|&id| self.watched_pose(id)).collect();
+        let tick = Streamer {
+            entities: &self.entities,
+            cfg: &self.cfg,
+            grid: &self.grid,
+            grid_on,
+            traffic: &self.traffic,
+            custom_range: &custom_range,
+            tick: self.tick,
+            now,
+        };
+        // Each player's part changes that player only, and reads what no part changes: they are shared out between
+        // threads (vimp_threads_streamer), and put together in the players' order, as one thread would leave them.
+        let mut players: Vec<(u16, &mut Player, Option<Pose>)> =
+            self.players.iter_mut().zip(watched).map(|((&id, p), w)| (id, p, w)).collect();
+        let threads = self.cfg.threads_streamer.min(players.len()).max(1);
+        self.scratch.resize_with(threads.max(self.scratch.len()), TickScratch::default);
+        let share = players.len().div_ceil(threads).max(1);
+        let parts: Vec<Streamed> = std::thread::scope(|s| {
+            let mut work = players.chunks_mut(share).zip(self.scratch.iter_mut());
+            let mine = work.next();
+            let others: Vec<_> = work.map(|(players, sc)| s.spawn(|| tick.players(players, sc))).collect();
+            let mut parts: Vec<Streamed> = mine.map(|(players, sc)| tick.players(players, sc)).into_iter().collect();
+            parts.extend(others.into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))));
+            parts
+        });
+        for part in parts {
+            self.script_in.extend(part.script_in);
+            self.out.extend(part.out);
+            for k in part.gone {
+                self.rate_next.remove(&k);
             }
         }
-        self.scratch = sc;
+        self.custom_range = custom_range;
         self.rebuild_seers();
         // Every player had this tick's poses: the next snapshot starts from the newest again.
         for e in self.entities.values_mut() {
             e.fresh.clear();
             e.fresh_since_tick = false;
             e.relayed = false;
+        }
+    }
+}
+
+/// A datagram in its session's token, when it has one.
+fn with_token(token: u32, dgram: Vec<u8>) -> Vec<u8> {
+    if token != 0 {
+        Msg::wrap_token(token, &dgram)
+    } else {
+        dgram
+    }
+}
+
+/// What every player's part of a tick reads (`Core::step`).
+struct Streamer<'a> {
+    entities: &'a BTreeMap<u16, Entity>,
+    cfg: &'a Config,
+    grid: &'a spatial::Grid,
+    grid_on: bool,
+    traffic: &'a traffic::TrafficState,
+    /// Entities with their own radius can be outside the observer's grid search.
+    custom_range: &'a [u16],
+    tick: u32,
+    now: u64,
+}
+
+/// What some players' part of a tick leaves for the core.
+#[derive(Default)]
+struct Streamed {
+    script_in: Vec<ScriptIn>,
+    out: Vec<(SocketAddr, Vec<u8>)>,
+    /// (player, entity) pairs out of range now, for `Core::rate_next`.
+    gone: Vec<(u16, u16)>,
+}
+
+impl Streamer<'_> {
+    fn players(&self, players: &mut [(u16, &mut Player, Option<Pose>)], sc: &mut TickScratch) -> Streamed {
+        let mut done = Streamed::default();
+        for (id, p, watched) in players {
+            self.player(*id, p, *watched, sc, &mut done);
+        }
+        done
+    }
+
+    /// Who player `id` sees now, and what it is sent: the entities that came into range or left it, a snapshot, the
+    /// reliable items due and an ack.
+    fn player(&self, id: u16, p: &mut Player, watched: Option<Pose>, sc: &mut TickScratch, done: &mut Streamed) {
+        let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
+        let my_bucket = p.bucket;
+        if p.plates == PlateSync::Waiting && p.tx.bulk_waiting() == 0 {
+            p.hello_plates(id, self.entities);
+        }
+        let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand } = sc;
+        moved.clear();
+        scope_in.clear();
+        scope_out.clear();
+        prio_cands.clear();
+        prio_flat.clear();
+        prio_range.clear();
+        let mut sees = std::mem::take(&mut p.sees_spare);
+        sees.clear();
+        // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
+        // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
+        cand.clear();
+        let rin = p.culling_radius.unwrap_or(self.cfg.range_in);
+        let rout = p.culling_radius.map_or(self.cfg.range_out, |r| r + RANGE_HYSTERESIS);
+        // Resources can ask for map-wide ranges. A scan bounds the work by the entity count.
+        match (me, self.grid_on && rin <= MAX_RANGE) {
+            (Some(m), true) => {
+                self.grid.near(m.pos, rout * rout, cand);
+                if let Some(w) = watched {
+                    self.grid.near(w.pos, rout * rout, cand);
+                }
+                if watched.is_some() || !self.custom_range.is_empty() {
+                    cand.extend_from_slice(self.custom_range);
+                    cand.sort_unstable();
+                    cand.dedup();
+                }
+            }
+            _ => cand.extend(self.entities.keys().copied()),
+        }
+        for &net in cand.iter() {
+            let Some(e) = self.entities.get(&net) else { continue };
+            let Some((t, pose)) = e.pose else { continue };
+            if e.owner == id {
+                continue;
+            }
+            if e.bucket != my_bucket {
+                continue;
+            }
+            // A player with no pose yet sees everyone; then within range, with hysteresis.
+            // How near it is to them, or to the player they watch.
+            let near = me.map(|me| me.dist2(&pose).min(watched.map_or(f32::INFINITY, |w| w.dist2(&pose))));
+            // A script's word for the entity, then for the observer; then how far an aircraft is seen.
+            let own = e.culling_radius.or_else(|| (e.flying && p.culling_radius.is_none()).then(|| self.cfg.aircraft_range.max(rin)));
+            let radius = if p.sees.contains(&net) {
+                own.map_or(rout, |r| r + RANGE_HYSTERESIS)
+            } else {
+                own.unwrap_or(rin)
+            };
+            let keep = near.is_none_or(|d| d <= radius * radius);
+            if !keep {
+                continue;
+            }
+            sees.insert(net);
+            let dist_sq = near.unwrap_or(0.0);
+            // relay_instant: this tick's newest pose already reached the players who saw the entity.
+            let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
+            // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
+            // time order and ignores a repeat; an older client does the same); which go now is the priority
+            // accumulator's call, below.
+            if !relayed {
+                let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
+                let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
+                prio_cands.push((net, e.kind, dist_sq, speed, parked));
+                let start = prio_flat.len();
+                for &(ft, fpose) in &e.fresh {
+                    prio_flat.push(Moved { net, t: ft, pose: fpose });
+                }
+                prio_flat.push(Moved { net, t, pose });
+                prio_range.insert(net, (start, prio_flat.len()));
+            }
+            if !p.sees.contains(&net) {
+                if e.kind == ENTITY_PLAYER && net != id {
+                    scope_in.push(net);
+                }
+                if p.scripts {
+                    done.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
+                }
+                // Coming into range: the entity and everything known of it, in that order.
+                if e.kind == ENTITY_PLAYER && p.net_caps & blob::NET_PLAYER_BASELINE != 0 {
+                    // Actual player MOVEs have no spin; do not include the vehicle-only tail in the baseline.
+                    p.tx.push(Item::PlayerBaseline { net, t, pose: vimp_proto::Pose { spin: None, ..pose } });
+                } else {
+                    p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
+                }
+                for (&node, (version, data)) in &e.nodes {
+                    if node == NODE_PLATE && !p.takes_plate(data) {
+                        continue;
+                    }
+                    p.tx.push(Item::Node { net, node, version: *version, data: data.clone() });
+                }
+                // Fighting now: seen at once, not when its game next says so.
+                if let Some(data) = e.fight.goes_on(self.now) {
+                    p.tx.push(Item::Event { net, t: self.now as u32, event: vimp_proto::EVENT_MELEE, data });
+                }
+                if p.vehicles && e.kind == ENTITY_VEHICLE {
+                    p.queue_vehicle_snapshots(net, e);
+                    let mut bodies = vec![(blob::KIND_OWNER, blob::owner(net, e.owner, e.epoch, 0))];
+                    for (&s, &(h, _, _)) in &e.seats {
+                        bodies.push((blob::KIND_SEAT, blob::seat(net, s, h, blob::SEAT_OK)));
+                    }
+                    for (k, b) in bodies {
+                        for it in blob::split(k, &b) {
+                            p.tx.push(it);
+                        }
+                    }
+                }
+            }
+        }
+        let mut gone: Vec<u16> = p.sees.difference(&sees).copied().collect();
+        gone.sort_unstable();
+        for net in gone {
+            p.tx.push(Item::Gone { net });
+            vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
+            done.gone.push((id, net));
+            p.prio.forget(net);
+            if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
+                scope_out.push(net);
+            }
+        }
+        p.sees_spare = std::mem::replace(&mut p.sees, sees);
+        p.send_vehicle_snapshots(id, self.entities);
+        if !prio_cands.is_empty() {
+            let entry_bytes = if (p.net_caps & blob::NET_QUANT) != 0 { 24 } else { 43 };
+            let budget_bytes = if self.cfg.net_budget_kbps > 0 {
+                (self.cfg.net_budget_kbps as usize * 125) / self.cfg.tick_hz.max(1) as usize
+            } else {
+                0
+            };
+            for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes) {
+                if let Some((a, b)) = prio_range.remove(&net) {
+                    moved.extend_from_slice(&prio_flat[a..b]);
+                }
+            }
+        }
+        for &other in scope_in.iter() {
+            done.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });
+        }
+        for &other in scope_out.iter() {
+            done.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: false });
+        }
+        // The next pieces of its latent events, behind what is already waiting.
+        for piece in p.latent_out.pump(self.now, p.tx.unacked()) {
+            for it in blob::split(blob::KIND_LATENT, &piece) {
+                p.tx.push(it);
+            }
+        }
+        let addr = p.addr;
+        let tok = p.session_token;
+        let use_batch = (p.net_caps & blob::NET_BATCH) != 0;
+        let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
+        let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut ack_opt = (use_batch && p.rx.is_ack_due()).then(|| p.rx.ack_pair());
+        if use_quant {
+            if ack_opt.is_some() {
+                p.rx.clear_ack_due();
+            }
+            p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
+            let qseq = p.quant_seq;
+            out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, moved, ack_opt.take(), max_dgram));
+        } else {
+            if moved.is_empty() {
+                if ack_opt.is_some() {
+                    p.rx.clear_ack_due();
+                }
+                out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
+            }
+            let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
+            for chunk in vimp_proto::snapshot_chunks(moved, PER_PACKET, cap) {
+                if ack_opt.is_some() {
+                    p.rx.clear_ack_due();
+                }
+                out.push(Msg::snapshot_with_ack(self.tick, chunk, ack_opt.take()));
+            }
+        }
+        if use_batch {
+            let (upto, mask) = p.rx.ack_pair();
+            let batches = p.tx.due_batches(self.now, 64, max_dgram, upto, mask);
+            if !batches.is_empty() {
+                p.rx.clear_ack_due();
+                for m in batches {
+                    out.push(m.encode());
+                }
+            }
+        } else {
+            for m in p.tx.due(self.now, 64) {
+                out.push(m.encode());
+            }
+        }
+        if let Some(a) = p.rx.take_ack() {
+            out.push(a.encode());
+        }
+        for d in out {
+            done.out.push((addr, with_token(tok, d)));
         }
     }
 }

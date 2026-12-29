@@ -325,6 +325,8 @@ struct Host {
     /// resource -> the time its Lua took (resmon), and when the second being counted began.
     usage: HashMap<String, Usage>,
     usage_since: Option<Instant>,
+    /// Whose script runs now, each called by the one before it (`Holder`).
+    running: Vec<String>,
     prof: Arc<Profiler>,
     /// Connections whose Discord pass is being redeemed: playerConnecting waits for it (docs/DISCORD.md).
     discord_wait: HashMap<u16, DiscordWait>,
@@ -381,18 +383,41 @@ struct Timed {
     since: Instant,
     prof: Arc<Profiler>,
     depth: usize,
+    outer: usize,
 }
 
 fn timed(host: &Arc<Mutex<Host>>, res: &str, why: impl FnOnce() -> String) -> Timed {
     let prof = host.lock().unwrap().prof.clone();
     let depth = if prof.on() { prof.enter(res, &why()) } else { profiler::OFF };
-    Timed { since: Instant::now(), prof, depth }
+    Timed { since: Instant::now(), prof, depth, outer: enter(host, res) }
+}
+
+/// `res` has the scripts' thread until `leave` with what this returns.
+fn enter(host: &Arc<Mutex<Host>>, res: &str) -> usize {
+    let mut h = host.lock().unwrap();
+    h.running.push(res.to_string());
+    h.running.len() - 1
+}
+
+fn leave(host: &Arc<Mutex<Host>>, outer: usize) {
+    host.lock().unwrap().running.truncate(outer);
+}
+
+/// Tells another thread which resource's script is running.
+pub struct Holder(Arc<Mutex<Host>>);
+
+impl Holder {
+    /// None: no script, or it cannot be told now. Never waits.
+    pub fn name(&self) -> Option<String> {
+        self.0.try_lock().ok()?.running.last().cloned()
+    }
 }
 
 impl Timed {
     fn done(self, host: &Arc<Mutex<Host>>, res: &str) {
         let took = self.since.elapsed();
         self.prof.leave(self.depth);
+        leave(host, self.outer);
         charge(host, res, took);
     }
 }
@@ -1645,6 +1670,7 @@ impl Runtime {
             // Every resource's turn in one call: the host tells when each had it.
             let prof = self.profiler();
             let depth = prof.enter(lang.name(), "every resource's tick");
+            let outer = enter(&self.host, lang.name());
             let js_detail = matches!(lang, Lang::Js) && depth != profiler::OFF;
             let filter;
             let request: &[&[u8]] = if js_detail {
@@ -1682,8 +1708,13 @@ impl Runtime {
                 prof.turns(depth, "tick", &turns, &callbacks);
             }
             prof.leave(depth);
+            leave(&self.host, outer);
         }
         self.rt_lines();
+    }
+
+    pub fn holder(&self) -> Holder {
+        Holder(self.host.clone())
     }
 
     pub fn profiler(&self) -> Arc<Profiler> {
@@ -2745,6 +2776,7 @@ impl Runtime {
         let Some(lua) = Self::lua_of(&self.vms, &r.resource) else { return false };
         self.host.lock().unwrap().http_open.insert(r.token, r.resource.clone());
         let t0 = Instant::now();
+        let outer = enter(&self.host, &r.resource);
         let out = (|| -> mlua::Result<bool> {
             let f: Function = lua.globals().get("__vimp_http_in")?;
             let headers = lua.create_table()?;
@@ -2757,6 +2789,7 @@ impl Runtime {
             }
             f.call::<bool>((r.token as i64, r.method.as_str(), r.path.as_str(), headers, lua.create_string(&r.body)?, r.address.as_str()))
         })();
+        leave(&self.host, outer);
         charge(&self.host, &r.resource, t0.elapsed());
         let mut h = self.host.lock().unwrap();
         match out {
@@ -2780,10 +2813,12 @@ impl Runtime {
         let Some(res) = res else { return };
         let Some(lua) = Self::lua_of(&self.vms, &res) else { return };
         let t0 = Instant::now();
+        let outer = enter(&self.host, &res);
         let r = (|| -> mlua::Result<()> {
             let f: Function = lua.globals().get("__vimp_http_cancel")?;
             f.call::<()>(token as i64)
         })();
+        leave(&self.host, outer);
         charge(&self.host, &res, t0.elapsed());
         if let Err(e) = r {
             self.host.lock().unwrap().out.push(Out::Print(format!("[{res}] error: {e}")));

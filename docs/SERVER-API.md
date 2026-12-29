@@ -740,6 +740,8 @@ only the players near it get them all. Once a minute the console says how many p
 | `vimp_tick_hz` | `20` | **Hz** (`10..128`) | Server snapshot tick rate. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
+| `vimp_threads_send` | a quarter of the machine's, `1..4` | threads (`1..32`) | Threads that send datagrams ([SERVER-THREADS.md](SERVER-THREADS.md)). |
+| `vimp_threads_streamer` | a quarter of the machine's, `1..4` | threads (`1..32`) | Threads that work out each tick who sees what. |
 | `vimp_callback_timeout_ms` | `5000` | ms (`1..2147483647`) | Default wait for [Lua callback replies](#network-callbacks-lua). Use `setr` to apply it on clients too. |
 | `vimp_net_budget_kbps` | `512`; `2048` with `vimp_worldsync` on | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |

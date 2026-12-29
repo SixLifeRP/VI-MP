@@ -1588,16 +1588,21 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
     assert_eq!(blob::read_stop(&got[0].1).as_deref(), Some("hud"));
     assert_eq!(blob::read_file(&got[1].1).unwrap().2, b"v2");
     assert!(w.cl[old].blobs.is_empty());
-    // A later player gets v2 only.
+    // A later player gets v2 only; and once, though it starts again before the scripts say they are ready for them.
     let late = w.add("Tarde");
     w.cl[late].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
     w.run(3_000, |_| {});
+    assert!(w.core.stop_client_resource("hud"));
+    w.core.start_client_resource(v("v2"));
+    w.run(1_000, |_| {});
+    assert!(w.cl[late].blobs.is_empty());
     let idl = w.id(late);
     w.core.take_script_in();
     w.core.send_resources(idl);
     w.run(5_000, |_| {});
     let got = std::mem::take(&mut w.cl[late].blobs);
     assert_eq!(got.len(), 2);
+    w.cl[a].blobs.clear();
     assert_eq!(blob::read_file(&got[0].1).unwrap().2, b"v2");
     // Stopped: STOP to those in, nothing for the next.
     assert!(w.core.stop_client_resource("hud"));
@@ -6626,4 +6631,33 @@ fn what_holds_a_player_reaches_everyone() {
     w.cl[c].set_node(idb, NODE_HELD, held_by(Some(&how)));
     w.run(1_500, |w| walk(w, &[a, b, c, late]));
     assert_eq!(says(&w, late), Some(None));
+}
+
+/// vimp_threads_streamer only says how fast a tick is worked out: every datagram is the same, in the same order.
+#[test]
+fn the_streamers_threads_change_nothing_that_is_sent() {
+    let run = |players: usize, threads: usize| {
+        let mut w = World::with(Config { max: 200, threads_streamer: threads, ..Config::default() }, Conditions::bad(0.02), 11);
+        let all: Vec<usize> = (0..players).map(|i| w.begin_join(&format!("P{i}"))).collect();
+        // (Its session number is a random one, which the server repeats.)
+        all.iter().for_each(|&i| w.cl[i].session = 1 + i as u64);
+        let (mut sent, mut told) = (Vec::new(), Vec::new());
+        for f in 0..300u64 {
+            w.frame_observed(|to, b| sent.push((to, b.to_vec())));
+            told.extend(w.core.take_script_in().iter().map(|s| format!("{s:?}")));
+            for &i in all.iter().filter(|&&i| (f + i as u64) % 3 == 0) {
+                let (Some(id), l) = (w.cl[i].id, w.local(i)) else { continue };
+                // Some come into range of the others and some leave it.
+                let a = i as f32 * 2.4 + f as f32 / 40.0;
+                let r = 40.0 * (i as f32).sqrt() + f as f32;
+                w.cl[i].send_move(id, Pose { pos: [a.cos() * r, a.sin() * r, 0.0], ..Pose::default() }, l);
+            }
+        }
+        (sent, told)
+    };
+    let few = run(3, 1);
+    assert!(!few.0.is_empty() && few == run(3, 4), "with fewer players than threads");
+    let (one, four) = (run(130, 1), run(130, 4));
+    assert!(one.0.len() > 10_000 && one.1.iter().any(|s| s.contains("entered: false")), "{} datagrams", one.0.len());
+    assert!(one == four, "another number of threads sent something else");
 }

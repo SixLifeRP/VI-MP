@@ -30,6 +30,8 @@ pub struct Counters {
     pub capacity: usize,
     pub entities: usize,
     pub scripts: Option<ScriptHealth>,
+    /// How long one script has held the others (0: it does not): no one can join meanwhile, though the sync goes on.
+    pub scripts_held: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +60,8 @@ fn response(now: Instant, begun: Instant, tick_hz: u16, sample: Option<Sample>) 
     let age = now.saturating_duration_since(at);
     let (status, state) = if age >= STALE_AFTER {
         ("503 Service Unavailable", "stale")
+    } else if counters.scripts_held >= STALE_AFTER {
+        ("503 Service Unavailable", "scripts_held")
     } else if late_us >= 1_000_000 / u64::from(tick_hz.max(1)) {
         ("200 OK", "degraded")
     } else {
@@ -156,6 +160,7 @@ mod tests {
         o.tick(Instant::now(), Duration::from_millis(70), || Counters {
             players: 2, capacity: 32, entities: 7,
             scripts: Some(ScriptHealth { resource_count: 3, profiler_recording: true, ..Default::default() }),
+            ..Default::default()
         });
         let degraded = ask(addr, "GET /healthz", &host, "");
         assert!(degraded.starts_with("HTTP/1.1 200") && degraded.contains("\"state\":\"degraded\""));
@@ -187,5 +192,15 @@ mod tests {
         let (status, body) = response(t + COLLECT_EVERY, t, 20, sample);
         assert_eq!(status, "200 OK");
         assert!(body.contains("\"state\":\"ok\"") && body.contains("\"scripts\":null"));
+    }
+
+    /// The sync goes on, but no one can join: a monitor has to know.
+    #[test]
+    fn a_script_that_does_not_come_back_is_not_ok() {
+        let t = Instant::now();
+        let held = |scripts_held| Some(Sample { at: t, late_us: 0, counters: Counters { scripts_held, ..Default::default() } });
+        assert_eq!(response(t, t, 20, held(Duration::from_secs(1))).0, "200 OK");
+        let (status, body) = response(t, t, 20, held(STALE_AFTER));
+        assert!(status.starts_with("503") && body.contains("\"state\":\"scripts_held\""), "{status} {body}");
     }
 }
