@@ -21,6 +21,8 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
   --npc-hz HZ                               their poses a second (10; parked ones once a second)
   --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
+  --still PCT                               each player stands for this part of every 20 s (0)
+  --joins N                                 late joiners timed, one after the other (1)
   --no-grid                                 the server scans every entity for every player (no spatial grid)
   --pings 30,100,200                        another run: mixed lines, copies drawn as the game does (see Mixed pings)
 ```
@@ -88,7 +90,10 @@ entities: the cost is elsewhere (snapshot priority and encoding, the relay), and
 | past_newest_% | Frames drawn past the newest pose held (carried forward by velocity, then pulled back) |
 | jumps_min | Visible jumps per copy per minute: a frame where the copy moved 0.5 m more or less than the player did |
 | event_p50_ms, event_p99_ms | Reliable event, sent to delivered |
-| join_ms | A late joiner, until it holds the name, look and three outfit parts of everyone within 250 m |
+| join_ms, join_max_ms | A late joiner, until it holds the name, look and three outfit parts of everyone within 250 m: the mean and the longest of `--joins` |
+| shared_p95_m, shared_p99_m | As err, for the shared people and cars (`--npcs`, `--traffic`, `--parked`) |
+| shared_jumps_1000 | Jumps of those, per 1000 frames drawn |
+| state_p50_ms, state_p99_ms | With `--churn`: a CONTROLS change, made to held by another player |
 | up_kbps, down_kbps, down_kbps_max | Per client, with headers; max = the busiest client |
 | up_dgram_s, down_dgram_s | Datagrams per second per client |
 | server_ms_s | Server CPU (datagrams, poll, ticks) per simulated second |
@@ -131,6 +136,28 @@ What the baseline says:
   range of each other (7 % of a core). Fine today; to watch once people and traffic are shared.
 - **Bandwidth is not the limit for players** (138 kbps down for 16, 466 for 64). It will be once people and traffic
   are shared (S13, S14): option N5 (rates by distance under a budget) is measured with them.
+
+## Sending less (2026-12-29)
+
+The server sent each player, every tick, poses it already had (a third of all entries with people and cars about), and a
+datagram for every change of steering or gait. Reliable items come in order, so each lost datagram holds up all behind it:
+at 500 a second there was nearly always one missing. Now a pose is said again less and less, CONTROLS, MOTION and LOOK go
+together (at most every 10 ms), and the entities and nodes a joining player finds go twice. Before -> after, `--phase0 --churn`,
+means over the seeds:
+
+| run | seeds | down_kbps | down_dgram_s | event_p50_ms | state_p50_ms | join_ms | server_ms_s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| world, `normal` | 8 | 901 -> 734 (-19 %) | 658 -> 328 | 208 -> 158 | 176 -> 157 | 389 -> 251 | 402 -> 357 |
+| world, `bad` | 6 | 1129 -> 934 (-17 %) | 835 -> 433 | 476 -> 455 | 454 -> 402 | 2445 -> 2482 | 525 -> 424 |
+| players, `normal` | 16 | 315 -> 221 (-30 %) | 523 -> 272 | 205 -> 158 | 171 -> 157 | 342 -> 229 | 51 -> 47 |
+| moving, `normal` | 16 | 322 -> 229 (-29 %) | 523 -> 276 | 205 -> 158 | 170 -> 157 | 344 -> 231 | 63 -> 60 |
+| moving, `bad` | 16 | 432 -> 321 (-26 %) | 705 -> 395 | 473 -> 448 | 449 -> 392 | 2474 -> 2498 | 78 -> 73 |
+| players, `awful` | 16 | 375 -> 298 (-20 %) | 611 -> 395 | 849 -> 820 | 711 -> 685 | 3587 -> 3803 | 34 -> 32 |
+
+World: `--players 32 --npcs 96 --traffic 32 --parked 128 --still 60`. Players: `--still 60`, moving: without; 32 players (24 on
+`awful`). Where the others are drawn (err, jumps, shared) is the same within what one seed differs from the next. So is
+joining on `bad` and `awful`: 480 more joins on `awful` gave 3622 -> 3618. Compare several seeds: err_max, jumps and one join
+each differ by half from one to the next. `server_ms_s` is from a computer busy with other runs, both alike.
 
 ## Pose rate: 20, 30 or 60 a second (0.3.3)
 

@@ -73,6 +73,8 @@ pub const TIMEOUT_MS: u64 = 20_000;
 const ID_RESTS_MS: u64 = 30_000;
 /// The drop reason of a session replaced by the same player joining again (FiveM: "Reconnecting").
 pub const RECONNECTED: &str = "reconnecting";
+/// How long after it joins a player is sent the entities and nodes it finds twice, unless it says before that it takes them together.
+const JOIN_TWICE_MS: u64 = 1000;
 /// Session numbers of earlier starts remembered per address (a HELLO with one of them is ignored).
 pub const REPLACED_KEPT: usize = 4;
 /// How long a kicked player's PINGs are answered with REFUSE again, in case the first was lost.
@@ -460,6 +462,10 @@ struct Player {
     sees_spare: HashSet<u16>,
     /// Handed to someone else since the last tick: its game made copies of them, that `sees` does not have yet.
     gave: Vec<u16>,
+    /// Of each entity it sees: the last pose it was sent, and when.
+    told: HashMap<u16, entities::Told>,
+    /// When reliable items last went to it (relay_instant: the next CONTROLS, MOTION and LOOK keep a distance to it).
+    reliable_last: Option<u64>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -597,6 +603,14 @@ struct Player {
 }
 
 impl Player {
+    /// It is being sent `moved`.
+    fn tell(&mut self, moved: &[Moved], now: u64) {
+        for m in moved {
+            let told = entities::Told::sent(self.told.get(&m.net), m.t, now);
+            self.told.insert(m.net, told);
+        }
+    }
+
     /// Its game has a copy of `net` to go on from: it was told of it, or had it until a moment ago.
     fn has_copy(&self, net: u16) -> bool {
         self.sees.contains(&net) || self.gave.contains(&net)
@@ -1061,6 +1075,8 @@ pub struct Core {
     rate_held: u64,
     rate_log_at: u64,
     relay_due: Option<u64>,
+    /// relay_instant: when the CONTROLS, MOTION and LOOK held back for more to go with them are due, the soonest player's.
+    reliable_due: Option<u64>,
     /// relay_instant: a HURT was queued and nothing was flushed since.
     hurt_queued: bool,
     /// Lines for the console, for the caller to take.
@@ -1233,6 +1249,7 @@ impl Core {
             rate_held: 0,
             rate_log_at: 0,
             relay_due: None,
+            reliable_due: None,
             hurt_queued: false,
             log: Vec::new(),
             client_resources: Vec::new(),
@@ -2542,7 +2559,7 @@ impl Core {
             self.flush_relay(now);
         }
         // The scripts had the hits after their datagrams were done with.
-        if self.cfg.relay_instant && self.hurt_queued {
+        if self.cfg.relay_instant && (self.hurt_queued || self.reliable_due.is_some_and(|d| now >= d)) {
             self.flush_reliable(now, None);
         }
         self.global_blips_step(now);
@@ -2651,6 +2668,7 @@ impl Core {
             moved.retain(|m| {
                 p.sees.contains(&m.net) && self.entities.get(&m.net).is_some_and(|e| e.bucket == p.bucket)
             });
+            p.tell(&moved, now);
             let a = p.addr;
             let tok = p.session_token;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
@@ -2681,6 +2699,7 @@ impl Core {
     /// and its sender gets its ack now (its resend wait follows the round trip it measures).
     fn flush_reliable(&mut self, now: u64, from: Option<u16>) {
         self.hurt_queued = false;
+        self.reliable_due = None;
         let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
         let mut sends: Vec<(SocketAddr, u32, Vec<u8>)> = Vec::new();
         for (&i, p) in self.players.iter_mut() {
@@ -2695,9 +2714,16 @@ impl Core {
                 continue;
             }
             if (p.net_caps & blob::NET_BATCH) != 0 {
+                // At most one datagram of what only changes looks in this many ms, as for poses. Its ack goes with it.
+                let due = p.reliable_last.map_or(0, |l| l + self.cfg.relay_batch_ms);
+                if now < due && p.tx.can_wait(now) {
+                    self.reliable_due = Some(self.reliable_due.map_or(due, |d| d.min(due)));
+                    continue;
+                }
                 let (upto, mask) = p.rx.ack_pair();
                 let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
                 if !batches.is_empty() {
+                    p.reliable_last = Some(now);
                     p.rx.clear_ack_due();
                     for m in batches {
                         sends.push((p.addr, tok, m.encode()));
@@ -2906,6 +2932,8 @@ impl Core {
         let mut tx = RelSend::default();
         tx.rto_mode = true;
         tx.fast_retransmit = true;
+        // Until it says what it takes (HELLO_NET), each entity and node it finds is a datagram: some are always lost.
+        tx.twice_until = now + JOIN_TWICE_MS;
         tx.bulk_bps = u64::from(self.cfg.bulk_kbps) * 125;
         tx.bulk_window = self.cfg.bulk_window.max(8);
         // The player can leave before the runtime drains this batch. Queue the clock with the join.
@@ -2933,6 +2961,8 @@ impl Core {
                 sees: HashSet::new(),
                 sees_spare: HashSet::new(),
                 gave: Vec::new(),
+                told: HashMap::new(),
+                reliable_last: None,
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -3490,6 +3520,9 @@ impl Core {
                             if let Some(p) = self.players.get_mut(&id) {
                                 p.net_caps = agreed;
                                 p.session_token = tok;
+                                if agreed & blob::NET_BATCH != 0 {
+                                    p.tx.twice_until = 0;
+                                }
                             }
                             self.blob_to(id, blob::KIND_HELLO_NET, &blob::hello_net(agreed, tok));
                         }
@@ -5560,10 +5593,15 @@ impl Core {
                 let dist_sq = near.unwrap_or(0.0);
                 // relay_instant: this tick's newest pose already reached the players who saw the entity.
                 let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
+                // Nor one they have: it goes again now and then only, should it have been lost.
+                let has = self.cfg.relay_instant && p.sees.contains(&net) && p.told.get(&net).is_some_and(|told| !told.due(t, now, dist_sq));
                 // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
                 // time order and ignores a repeat; an older client does the same); which go now is the priority
                 // accumulator's call, below.
-                if !relayed {
+                if !relayed && !has {
+                    if self.cfg.relay_instant {
+                        p.prio.owe(net);
+                    }
                     let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
                     let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
                     prio_cands.push((net, e.kind, dist_sq, speed, parked));
@@ -5626,11 +5664,15 @@ impl Core {
                 vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
                 self.rate_next.remove(&(id, net));
                 p.prio.forget(net);
+                p.told.remove(&net);
                 if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
                     scope_out.push(net);
                 }
             }
             p.sees_spare = std::mem::replace(&mut p.sees, sees);
+            if p.told.len() > p.sees.len() + 64 {
+                p.told.retain(|net, _| p.sees.contains(net));
+            }
             p.send_vehicle_snapshots(id, &self.entities);
             if !prio_cands.is_empty() {
                 let entry_bytes = if (p.net_caps & blob::NET_QUANT) != 0 { 24 } else { 43 };
@@ -5645,6 +5687,7 @@ impl Core {
                     }
                 }
             }
+            p.tell(moved, now);
             for &other in scope_in.iter() {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });
             }
@@ -5690,6 +5733,7 @@ impl Core {
                 let (upto, mask) = p.rx.ack_pair();
                 let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
                 if !batches.is_empty() {
+                    p.reliable_last = Some(now);
                     p.rx.clear_ack_due();
                     for m in batches {
                         out.push(m.encode());

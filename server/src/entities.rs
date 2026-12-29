@@ -96,6 +96,12 @@ impl PriorityScheduler {
         chosen
     }
 
+    /// `net` goes at the next `pick`, if the budget allows: it already waited its time.
+    pub fn owe(&mut self, net: u16) {
+        let e = self.acc.entry(net).or_insert(1.0);
+        *e = e.max(1.0);
+    }
+
     pub fn forget(&mut self, net: u16) {
         self.acc.remove(&net);
     }
@@ -148,6 +154,38 @@ pub fn rate_interval_ms(dist_sq: f32) -> u32 {
         100
     } else {
         200
+    }
+}
+
+/// The last pose of an entity a player was sent.
+#[derive(Debug, Clone, Copy)]
+pub struct Told {
+    t: u32,
+    at: u64,
+    /// How many times it was sent again.
+    again: u8,
+}
+
+impl Told {
+    /// The pose of time `t` goes out at `now`.
+    pub fn sent(before: Option<&Told>, t: u32, now: u64) -> Told {
+        let again = before.filter(|b| b.t == t).map_or(0, |b| b.again.saturating_add(1));
+        Told { t, at: now, again }
+    }
+
+    /// Whether the tick sends the newest pose, of time `t`, that far from the player: one held back by the distance rates
+    /// at once; the one it has again, should it have been the one that was lost, soon if it is near, then less and less,
+    /// down to once a second (a game takes an entity without news for 5 s for gone).
+    pub fn due(&self, t: u32, now: u64, dist_sq: f32) -> bool {
+        let wait = match self.again {
+            _ if t != self.t => 0,
+            0 if rate_interval_ms(dist_sq) == 0 => 50,
+            0 => 100,
+            1 => 200,
+            2 => 400,
+            _ => 1000,
+        };
+        now.saturating_sub(self.at) >= wait
     }
 }
 

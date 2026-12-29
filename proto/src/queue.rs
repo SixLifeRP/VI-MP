@@ -24,6 +24,8 @@ pub(crate) struct SendQueue {
     latest_node: HashMap<(u16, u8), u32>,
     /// Ticket of the most recently queued waiting change of each entity.
     latest_change: HashMap<u16, u32>,
+    /// How many of those waiting are `steady`.
+    steady: usize,
 }
 
 impl SendQueue {
@@ -42,6 +44,7 @@ impl SendQueue {
         } else if let Some(net) = changed_entity(&item) {
             self.latest_change.insert(net, ticket);
         }
+        self.steady += usize::from(steady(&item));
         self.waiting.push_back(item);
         (ticket, false)
     }
@@ -50,6 +53,7 @@ impl SendQueue {
     pub(crate) fn pop(&mut self) -> Option<Item> {
         let item = self.waiting.pop_front()?;
         self.last_popped = self.last_popped.wrapping_add(1);
+        self.steady -= usize::from(steady(&item));
 
         // Forget the item, unless the table already points at a later one.
         let ticket = self.last_popped;
@@ -90,6 +94,11 @@ impl SendQueue {
         self.waiting.is_empty()
     }
 
+    /// Whether all that waits can wait a little longer (true with nothing waiting).
+    pub(crate) fn only_steady(&self) -> bool {
+        self.steady == self.waiting.len()
+    }
+
     /// The ticket of the waiting item that `item` makes worthless, if it may take its place.
     fn replaceable_by(&self, item: &Item) -> Option<u32> {
         let Item::Node { net, node, version, .. } = item else { return None };
@@ -118,6 +127,11 @@ impl SendQueue {
             self.latest_change.shrink_to(IDLE_CAPACITY);
         }
     }
+}
+
+/// A state that changes all the time while its entity moves, and is only looks: the next one makes up for it.
+fn steady(item: &Item) -> bool {
+    matches!(item, Item::Node { node: crate::NODE_CONTROLS | crate::NODE_MOTION | crate::NODE_LOOK, .. })
 }
 
 /// The entity that `item` creates, resets or removes, if it does any of that.

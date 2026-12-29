@@ -128,8 +128,8 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Always on, detection only: suspicious poses are still relayed. Default threshold: 150 m/s.
 #set vimp_move_max_speed 150
 # Poses and events go on as they come (the least delay). Poses that come within this many ms go on together, one
-# datagram per player (with 32 players, at most 100 a second per player instead of ~620). 0 to 50; 0: each pose at
-# once. Default: 10.
+# datagram per player (with 32 players, at most 100 a second per player instead of ~620), and so do the steering, gait
+# and look of the others. Shots, hits and all else never wait. 0 to 50; 0: each at once. Default: 10.
 #set vimp_relay_batch_ms 10
 # Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 30 a second, 60 with another player near.)
 #set vimp_tick_hz 20

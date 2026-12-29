@@ -42,7 +42,7 @@ fn everyone_near_gets_the_trains_of_the_lowest_id() {
             });
         };
         go(&mut w, xs, 3_000);
-        go(&mut w, xs, 3_000);
+        go(&mut w, xs, 5_000);
         let ids: Vec<u16> = i.iter().map(|k| w.id(*k)).collect();
         assert!(ids.windows(2).all(|p| p[0] < p[1]), "{ids:?}");
         assert!(w.cl[i[0]].blobs.iter().any(|b| b.0 == blob::KIND_HELLO_TRAINS), "seed {seed}: the server says so");

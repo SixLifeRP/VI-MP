@@ -2278,6 +2278,8 @@ pub struct RelSend {
     flight: BTreeMap<u32, Flight>,
     /// Nothing in flight is due before this (0: look now).
     next_check: u64,
+    /// The last item sent of an entity coming in with its state, and when.
+    arrival: Option<(u32, u64)>,
     pub resend_ms: u64,
     pub min_resend_ms: u64,
     pub adaptive: bool,
@@ -2289,6 +2291,10 @@ pub struct RelSend {
     pub resent: u64,
     /// How many resends were triggered by ACK-gap fast retransmit.
     pub fast_resents: u64,
+    /// Entities and nodes that first go out before this time go a second time, `fast_cool` after (with
+    /// `fast_retransmit`): for a burst of so many datagrams that one is always lost, and all behind it would wait for its
+    /// resend. Only state: an event or a hit goes again when it was lost, not before.
+    pub twice_until: u64,
     /// Total reliable transmissions (initial + resends), used with `loss_ema`.
     pub sent_total: u64,
     /// Smoothed loss ratio (0.0..1.0) estimated from retransmissions vs sends.
@@ -2322,6 +2328,16 @@ struct Flight {
     again: bool,
     /// Flagged for fast retransmit (a higher sequence was acked while this one was not): since when.
     fast: Option<u64>,
+    /// Its second time (`twice_until`) is still to come.
+    twice: bool,
+}
+
+impl Flight {
+    /// When it goes again: `wait` after it last went, or `cool` after if it was flagged for a fast resend.
+    fn due_at(&self, wait: u64, cool: Option<u64>) -> u64 {
+        let slow = self.sent + wait;
+        cool.zip(self.fast).map_or(slow, |(cool, flagged)| slow.min(flagged.max(self.sent + cool)))
+    }
 }
 
 impl Default for RelSend {
@@ -2338,11 +2354,13 @@ impl Default for RelSend {
             bulk_window: 256,
             flight: BTreeMap::new(),
             next_check: u64::MAX,
+            arrival: None,
             resend_ms: 200,
             min_resend_ms: 60,
             adaptive: true,
             rto_mode: false,
             fast_retransmit: false,
+            twice_until: 0,
             resent: 0,
             fast_resents: 0,
             sent_total: 0,
@@ -2442,6 +2460,20 @@ impl RelSend {
         !self.unsent.is_empty() || !self.bulk.is_empty() || now_ms >= self.next_check
     }
 
+    /// Whether what a flush at `now` would send can wait for more to go with it: only CONTROLS, MOTION and LOOK that
+    /// never went out. Anything else (an event, a hit, an entity, a resend) goes at once, and takes them along.
+    pub fn can_wait(&mut self, now_ms: u64) -> bool {
+        if !self.bulk.is_empty() || !self.unsent.only_steady() || self.arrival.is_some_and(|(seq, _)| self.flight.contains_key(&seq)) {
+            return false;
+        }
+        if now_ms >= self.next_check {
+            // Of what it was set for, some may be acked since.
+            let (wait, cool) = (self.resend_after(), self.fast_cool());
+            self.next_check = self.flight.values().map(|f| f.due_at(wait, self.fast_retransmit.then_some(cool))).min().unwrap_or(u64::MAX);
+        }
+        now_ms < self.next_check
+    }
+
     fn fast_cool(&self) -> u64 {
         self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64)
     }
@@ -2463,31 +2495,31 @@ impl RelSend {
                 let is_fast = self.fast_retransmit && f.fast.is_some_and(|m| now_ms >= m) && now_ms.saturating_sub(f.sent) >= fast_cool;
                 if !is_fast && now_ms.saturating_sub(f.sent) < wait {
                     // Not due: when it will be (sooner if flagged for a fast resend).
-                    let mut at = f.sent + wait;
-                    if self.fast_retransmit {
-                        if let Some(m) = f.fast {
-                            at = at.min(m.max(f.sent + fast_cool));
-                        }
-                    }
-                    next = next.min(at);
+                    next = next.min(f.due_at(wait, self.fast_retransmit.then_some(fast_cool)));
                     continue;
                 }
-                self.resent += 1;
-                if is_fast {
-                    self.fast_resents += 1;
+                if std::mem::take(&mut f.twice) && now_ms.saturating_sub(f.sent) < wait {
+                    // Not a loss, and so soon after the first that the ack still measures the round trip. Should both be
+                    // lost, it goes again as if there had been only the first.
                     f.fast = None;
+                } else {
+                    self.resent += 1;
+                    if is_fast {
+                        self.fast_resents += 1;
+                        f.fast = None;
+                    }
+                    f.again = true;
+                    f.sent = now_ms;
+                    self.loss_ema = self.loss_ema * 0.9 + 0.1;
                 }
-                f.again = true;
-                self.loss_ema = self.loss_ema * 0.9 + 0.1;
                 self.sent_total += 1;
-                f.sent = now_ms;
                 // The version that waits is sent in its own turn too, so sending it here early loses nothing.
                 if let Item::Node { net, node, .. } = f.item {
                     if let Some(waiting) = self.unsent.newest(net, node) {
                         f.item = waiting.clone();
                     }
                 }
-                next = next.min(now_ms + wait);
+                next = next.min(f.sent + wait);
                 out.push((seq, f.item.clone()));
             }
             self.next_check = if full { now_ms } else { next };
@@ -2522,7 +2554,20 @@ impl RelSend {
         self.loss_ema *= 0.95;
         self.sent_total += 1;
         self.next_check = self.next_check.min(now_ms + self.resend_after());
-        self.flight.insert(seq, Flight { item: item.clone(), bulk, sent: now_ms, first: now_ms, again: false, fast: None });
+        let comes_in = match item {
+            Item::Entity { .. } | Item::PlayerBaseline { .. } => true,
+            Item::Node { .. } => self.arrival.is_some_and(|(_, at)| at == now_ms),
+            _ => false,
+        };
+        if comes_in {
+            self.arrival = Some((seq, now_ms));
+        }
+        let state = matches!(item, Item::Entity { .. } | Item::PlayerBaseline { .. } | Item::Node { .. });
+        let twice = self.fast_retransmit && state && now_ms < self.twice_until;
+        if twice {
+            self.next_check = self.next_check.min(now_ms + self.fast_cool());
+        }
+        self.flight.insert(seq, Flight { item: item.clone(), bulk, sent: now_ms, first: now_ms, again: false, fast: twice.then_some(now_ms), twice });
         out.push((seq, item));
     }
 
@@ -3542,6 +3587,56 @@ mod tests {
         }
         let rto = s.resend_after();
         assert!((80..=250).contains(&rto), "rto={rto}");
+    }
+
+    #[test]
+    fn only_what_is_looks_waits() {
+        let node = |node, version| Item::Node { net: 1, node, version, data: vec![0] };
+        let mut s = RelSend { rto_mode: true, fast_retransmit: true, ..RelSend::default() };
+        for (version, n) in [NODE_CONTROLS, NODE_MOTION, NODE_LOOK].into_iter().enumerate() {
+            s.push(node(n, version as u16 + 1));
+        }
+        assert!(s.can_wait(0));
+        s.push(node(NODE_CONTROLS, 9));
+        assert!(s.can_wait(0), "a newer one in the place of one that waits");
+        for urgent in [node(NODE_HEALTH, 1), Item::Event { net: 1, t: 0, event: EVENT_JUMP, data: vec![] }, Item::Gone { net: 2 }] {
+            s.push(urgent);
+            assert!(!s.can_wait(0));
+            assert!(!s.due(0, 64).is_empty());
+            assert!(s.can_wait(0), "nothing left");
+        }
+        assert!(!s.can_wait(200), "a resend is due");
+        // Something comes into range: nothing waits until the last of it is there.
+        s.on_ack_at(6, 0, 200);
+        s.push(Item::Entity { net: 3, owner: 0, kind: 2, local: 0 });
+        s.push(node(NODE_HEALTH, 2));
+        assert_eq!(s.due(210, 64).len(), 2);
+        s.push(node(NODE_CONTROLS, 10));
+        assert!(!s.can_wait(211));
+        s.on_ack_at(7, 0, 212);
+        assert!(!s.can_wait(212));
+        s.on_ack_at(8, 0, 213);
+        assert!(s.can_wait(213));
+    }
+
+    #[test]
+    fn a_first_burst_goes_twice() {
+        let mut s = RelSend { rto_mode: true, fast_retransmit: true, twice_until: 1000, ..RelSend::default() };
+        let entity = |net| Item::Entity { net, owner: 0, kind: 1, local: 0 };
+        s.push(Item::Event { net: 1, t: 0, event: EVENT_SHOOT, data: vec![] });
+        for net in 1..=5 {
+            s.push(entity(net));
+        }
+        assert_eq!(s.due(0, 64).len(), 6);
+        assert!(s.due(39, 64).is_empty());
+        assert_eq!(s.due(40, 64).len(), 5, "each entity once more, before any ack could ask for it; not the shot");
+        assert!(s.due(150, 64).is_empty(), "and no more than that");
+        assert_eq!(s.next_check, 200, "both lost: again when one alone would have gone");
+        s.on_ack_at(6, 0, 160);
+        assert_eq!((s.round_trip().map(f64::round), s.resent), (Some(160.0), 0), "the burst measures the line");
+        s.push(entity(6));
+        assert_eq!(s.due(1000, 64).len(), 1);
+        assert!(s.due(1060, 64).is_empty(), "not what goes out later");
     }
 
     #[test]

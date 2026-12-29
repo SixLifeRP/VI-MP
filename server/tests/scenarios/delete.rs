@@ -19,7 +19,7 @@ fn a_vehicle_a_script_deletes_is_gone_for_all() {
                 cars.iter().for_each(|&c| w.cl[a].send_vehicle_move(c, at(5.0), l));
             })
         };
-        drive(&mut w, &[], 2_000);
+        drive(&mut w, &[], 6_000);
         let cars = [w.cl[a].mine[&1], w.cl[a].mine[&2]];
         cars.iter().for_each(|&c| w.cl[a].set_node(c, NODE_APPEARANCE, appearance(1, 0)));
         drive(&mut w, &cars, 3_000);

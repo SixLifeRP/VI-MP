@@ -245,7 +245,8 @@ fn a_fight_that_leaves_and_comes_back_is_seen_as_it_is_now() {
     set(&mut w, 0, NODE_WEAPON, weapon(0, false));
     set(&mut w, 0, NODE_MOTION, motion(MOTION_RUN, 0, 0, 0));
     set(&mut w, 0, NODE_HEALTH, health(55, false));
-    stand(&mut w, &[5_000.0, 5.0], 2_000);
+    // (well past the 8 s a fight goes on for)
+    stand(&mut w, &[5_000.0, 5.0], 5_000);
     stand(&mut w, &[10.0, 5.0], 4_000);
     let c = &w.cl[1];
     assert_eq!(node(c, id, NODE_WEAPON), Some(weapon(0, false)));
@@ -279,9 +280,12 @@ fn a_drive_by_from_a_fast_car() {
         w.cl[0].claim(1, ENTITY_VEHICLE);
         stand(&mut w, &[0.0, 0.0, 40.0], 3_000);
         let car = w.cl[0].mine[&1];
-        let l = w.local(0);
-        w.cl[0].send_vehicle_move(car, at(0.0), l);
-        stand(&mut w, &[0.0, 0.0, 40.0], 1_000);
+        // (several: any one of them can be lost)
+        for _ in 0..10 {
+            let l = w.local(0);
+            w.cl[0].send_vehicle_move(car, at(0.0), l);
+            stand(&mut w, &[0.0, 0.0, 40.0], 200);
+        }
         for i in 0..2 {
             let seat = i as i8 - 1;
             say(&mut w, i, EVENT_ENTER_VEHICLE, vehicle(car, seat));

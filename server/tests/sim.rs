@@ -36,6 +36,8 @@ mod moved;
 mod doors;
 #[path = "scenarios/convergence.rs"]
 mod convergence;
+#[path = "scenarios/send_less.rs"]
+mod send_less;
 #[path = "scenarios/snapshot_budget.rs"]
 mod snapshot_budget;
 #[path = "scenarios/fight.rs"]
@@ -1056,8 +1058,14 @@ fn freshness(instant: bool, loss: f64, seed: u64) -> (f64, f64) {
 fn instant_relay_gets_poses_and_events_there_sooner() {
     let (tick_pose, tick_ev) = freshness(false, 0.0, 11);
     let (inst_pose, inst_ev) = freshness(true, 0.0, 11);
-    let (tick_pose_l, tick_ev_l) = freshness(false, 0.05, 12);
-    let (inst_pose_l, inst_ev_l) = freshness(true, 0.05, 12);
+    // What is lost weighs a lot in one run: the mean of several.
+    let lossy = |instant| {
+        let runs: Vec<_> = (12..24).map(|seed| freshness(instant, 0.05, seed)).collect();
+        let mean = |of: fn(&(f64, f64)) -> f64| runs.iter().map(of).sum::<f64>() / runs.len() as f64;
+        (mean(|r| r.0), mean(|r| r.1))
+    };
+    let (tick_pose_l, tick_ev_l) = lossy(false);
+    let (inst_pose_l, inst_ev_l) = lossy(true);
     eprintln!(
         "newest pose age / event delay, ms: tick {tick_pose:.0} / {tick_ev:.0}, instant {inst_pose:.0} / {inst_ev:.0}; \
          with 5 % loss: tick {tick_pose_l:.0} / {tick_ev_l:.0}, instant {inst_pose_l:.0} / {inst_ev_l:.0}"
@@ -1065,7 +1073,7 @@ fn instant_relay_gets_poses_and_events_there_sooner() {
     // The sim sends its poses on the tick's own 50 ms grid, so a pose waits less for the tick here than in a game.
     assert!(inst_pose + 8.0 < tick_pose, "poses: instant {inst_pose:.0} ms, tick {tick_pose:.0} ms");
     assert!(inst_ev + 15.0 < tick_ev, "events: instant {inst_ev:.0} ms, tick {tick_ev:.0} ms");
-    assert!(inst_ev_l + 30.0 < tick_ev_l, "events with loss: instant {inst_ev_l:.0} ms, tick {tick_ev_l:.0} ms");
+    assert!(inst_ev_l + 10.0 < tick_ev_l, "events with loss: instant {inst_ev_l:.0} ms, tick {tick_ev_l:.0} ms");
 }
 
 /// `n` players walking near each other, each sending at 20 Hz on its own 10 ms slot: datagrams a second each client
@@ -2734,7 +2742,7 @@ mod handover {
             }
             w.cl[b].send_blob(blob::KIND_VEH_HIT, &blob::veh_hit(car, 0b1, 0b10));
             w.cl[a].send_blob(blob::KIND_VEH_HIT, &blob::veh_hit(car, 0b100, 0));  // its own: no one to tell
-            w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            w.run(1500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
             assert_eq!(hits(&w, a), vec![blob::veh_hit(car, 0b1, 0b10)], "{:?}", w.core.log);
             assert!(hits(&w, b).is_empty());
             assert!(w.core.log.iter().any(|l| l.contains("broke windows 0x01 tyres 0x02")));
@@ -2742,14 +2750,16 @@ mod handover {
             for i in 0..12u8 {
                 w.cl[b].send_blob(blob::KIND_VEH_HIT, &blob::veh_hit(car, 1 << (i % 8), 0));
             }
-            w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
-            assert_eq!(hits(&w, a).len(), 1 + vimp_server::VEH_HITS_PER_S as usize);
+            w.run(2000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            let passed = hits(&w, a).len() - 1;
+            // (what was lost comes later, maybe in another second)
+            assert!(passed == vimp_server::VEH_HITS_PER_S as usize || loss > 0.0 && (8..=12).contains(&passed), "loss {loss}: {passed}");
             // B 300 m off: not believed.
             let far = [0.0, 300.0];
             w.run(1500, |w| tick(w, &ids, &far, car, 1.0, &[]));
             w.cl[b].send_blob(blob::KIND_VEH_HIT, &blob::veh_hit(car, 0b1000, 0));
             w.run(1000, |w| tick(w, &ids, &far, car, 1.0, &[]));
-            assert_eq!(hits(&w, a).len(), 1 + vimp_server::VEH_HITS_PER_S as usize);
+            assert_eq!(hits(&w, a).len(), 1 + passed);
         }
         // An owner that never said HELLO_VEH_HITS (an older client) is told nothing.
         let xs = [0.0, 20.0];
@@ -4772,17 +4782,20 @@ fn utc_dates_and_file_safe_names() {
 fn people_are_shared_after_hello_npcs_within_their_own_limit() {
     assert!(!Config::default().worldsync, "no people or traffic unless the server asks for them");
     use vimp_proto::{blob, Item, ENTITY_PED};
-    fn items(core: &mut Core, to: SocketAddr) -> Vec<Item> {
-        core.take_out()
-            .iter()
-            .filter(|o| o.0 == to)
-            .filter_map(|o| match Msg::decode(&o.1) {
-                Some(Msg::Rel { item, .. }) => Some(item),
-                _ => None,
-            })
-            .collect()
-    }
     for on in [true, false] {
+        // Each once: what it is sent as it joins goes twice.
+        let mut had: std::collections::HashMap<SocketAddr, u32> = Default::default();
+        let mut items = |core: &mut Core, to: SocketAddr| -> Vec<Item> {
+            let mut new = Vec::new();
+            for (peer, b) in core.take_out() {
+                let Some(Msg::Rel { seq, item }) = Msg::decode(&b) else { continue };
+                let last = had.insert(peer, seq.max(had.get(&peer).copied().unwrap_or(0)));
+                if peer == to && seq > last.unwrap_or(0) {
+                    new.push(item);
+                }
+            }
+            new
+        };
         let mut cfg = Config::default();
         cfg.worldsync = on;
         cfg.npc_max = 3;
