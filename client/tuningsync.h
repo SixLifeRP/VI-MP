@@ -152,7 +152,7 @@ const char* measure(vehicle_shop::Shop& shop, tuning::Snapshot& out) {
 
 void publish(uint16_t net, Car& c, uint64_t now) {
     if (c.sent.installed.empty() || !ours(net) || c.applying || c.failed ||
-        now < c.retryAt || g_relSend.pending.size() >= 128) return;
+        now < c.retryAt || g_relSend.waitingSync() >= 128) return;
     auto body = vehicleTuning(net, c.epoch, c.next(), c.sent);
     if (body.empty()) return;
     sendBlob(KIND_TUNING, body);
@@ -174,7 +174,7 @@ void leaving(uint16_t net, uint64_t now) {
         // REL preserves order. Put at most one newer state behind the outstanding
         // submission and ahead of the seat release, even if the first echo is late.
         if (!c.onExit.installed.empty() || tuning::sameEquipment(current, c.sent) ||
-            g_relSend.pending.size() >= 128) return;
+            g_relSend.waitingSync() >= 128) return;
         c.onExit = std::move(current);
         sendBlob(KIND_TUNING, vehicleTuning(net, c.epoch, Car::successor(c.next()), c.onExit));
         ++state.sent;

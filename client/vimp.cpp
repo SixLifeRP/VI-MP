@@ -66,6 +66,7 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 
 #include "trace.h"
 #include "wire.h"
+#include "lanes.h"
 #include "tuning_replica.h"
 #include "tuning_pace.h"
 #include "globalblips.h"
@@ -1725,8 +1726,8 @@ uint64_t newSession() {
 }
 uint32_t g_seq = 0;
 standin::Keeper g_standIn;  // says our last poses while the game stands still (standin.h)
-RelSend g_relSend;
-RelRecv g_relRecv;
+Outgoing g_relSend;  // both reliable lanes (lanes.h)
+Incoming g_relRecv;
 ClockSync g_clock;
 uint64_t g_sentModel = 0;   // the model our appearance node last said (0: say it again)
 uint64_t g_heldItem = 0;    // what our WEAPON node says we hold (its item hash, 0 none): gearsync.h reads it
@@ -1976,8 +1977,7 @@ void applyServerSync(uint64_t now) {
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
     g_cfg.delayMaxMs = std::max(g_cfg.delayMaxMs, g_cfg.delayMs);
     serverInt("vimp_max_dgram_bytes", 512, 1200, g_cfg.maxDgramBytes, g_srvIni.maxDgramBytes);
-    g_relSend.rtoMode = true;  // N2: always on (adaptive RTO, fast retransmit)
-    g_relSend.fastRetransmit = true;
+    g_relSend.setRto(true);  // N2: always on (adaptive RTO, fast retransmit)
     // Phases 1-6 sync plan: tuning a server may send (the features themselves are always on).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
@@ -2101,8 +2101,11 @@ bool pushSample(Remote& rm, uint32_t t, const Pose& p, size_t cap) {
 }
 
 // The blob being put together (scripts: resource files, events, state).
-std::vector<uint8_t> g_blob;
-uint8_t g_blobKind = 0;
+// One on each lane: the pieces of the sync's can come between those of the scripts'.
+struct BlobIn {
+    std::vector<uint8_t> body;
+    uint8_t kind = 0;
+} g_blobIn[2];
 
 // A blob to the server in pieces of at most kMaxData bytes (proto/src/blob.rs, split).
 void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
@@ -2843,7 +2846,8 @@ void seatStep(Ped me, uint64_t now) {
     logf("seat: asking for seat %d of vehicle %u (%s)", seat, net, vehInfoText(net).c_str());
 }
 
-void onItem(const Item& it, uint64_t now) {
+// `syncLane`: which lane it came on, for the pieces of a blob.
+void onItem(const Item& it, uint64_t now, bool syncLane = false) {
     switch (it.kind) {
     case ITEM_ENTITY: {
         g_netOwner[it.net] = it.owner;
@@ -3050,9 +3054,10 @@ void onItem(const Item& it, uint64_t now) {
     }
     case ITEM_BLOB: {
         // Pieces of a blob arrive in order: append until one says there are no more.
-        if (g_blobKind != it.blobKind) {
-            g_blob.clear();
-            g_blobKind = it.blobKind;
+        BlobIn& in = g_blobIn[syncLane];
+        if (in.kind != it.blobKind) {
+            in.body.clear();
+            in.kind = it.blobKind;
         }
         // Keep one overflow byte until the final fragment so a suffix cannot become a fresh record.
         if (it.blobKind == KIND_DEFORMATION || it.blobKind == KIND_HELLO_DEFORMATION ||
@@ -3060,13 +3065,13 @@ void onItem(const Item& it, uint64_t now) {
             const size_t limit = it.blobKind == KIND_DEFORMATION ? kMaxDeformation :
                                  it.blobKind == KIND_TUNING ? kMaxTuning :
                                  it.blobKind == KIND_TUNING_ASK ? kMaxTuningAsk : 0;
-            if (g_blob.size() <= limit)
-                g_blob.insert(g_blob.end(), it.data.begin(), it.data.begin() + std::min(it.data.size(), limit + 1 - g_blob.size()));
-        } else g_blob.insert(g_blob.end(), it.data.begin(), it.data.end());
+            if (in.body.size() <= limit)
+                in.body.insert(in.body.end(), it.data.begin(), it.data.begin() + std::min(it.data.size(), limit + 1 - in.body.size()));
+        } else in.body.insert(in.body.end(), it.data.begin(), it.data.end());
         if (!it.more) {
             std::vector<uint8_t> body;
-            body.swap(g_blob);
-            g_blobKind = 0;
+            body.swap(in.body);
+            in.kind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
             else if (it.blobKind == KIND_HELLO_TUNING || it.blobKind == KIND_TUNING || it.blobKind == KIND_TUNING_ASK)
                 tuningsync::receive(it.blobKind, body);
@@ -3112,10 +3117,15 @@ void onItem(const Item& it, uint64_t now) {
                     uint32_t tok = 0;
                     if (body.size() >= 5) std::memcpy(&tok, body.data() + 1, 4);
                     g_netCaps = agreed;
+                    if (agreed & NET_LANES) {
+                        g_relSend.split();
+                        g_relRecv.lanes = true;
+                    }
                     if ((agreed & NET_TOKEN) && tok != 0) g_sessionToken.store(tok, std::memory_order_relaxed);
                     if (agreed != 0)
-                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d player_baseline=%d)",
-                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN), !!(agreed & NET_PLAYER_BASELINE));
+                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d player_baseline=%d lanes=%d)",
+                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN), !!(agreed & NET_PLAYER_BASELINE),
+                             !!(agreed & NET_LANES));
                 }
             }
             else if (objsync::onBlob(it.blobKind, body)) {
@@ -3528,16 +3538,14 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_globalBlipsLogAt = now;
             // A new session: the server sends the resources again once we say we run scripts.
             scripts::reset();
-            g_blob.clear();
-            g_blobKind = 0;
+            g_blobIn[0] = g_blobIn[1] = {};
             // Phase 0 (N1/N2/N3/N4/N12): reset transport caps and negotiate enabled switches via KIND_HELLO_NET (41).
             g_netCaps = 0;
             g_sessionToken.store(0, std::memory_order_relaxed);
             g_tokens.welcomed = now;
             g_quantDec.reset();
-            g_relSend.rtoMode = true;
-            g_relSend.fastRetransmit = true;
-            g_netWant = NET_PLAYER_BASELINE | NET_BATCH | NET_QUANT | NET_PACKED | NET_TOKEN;
+            g_relSend.setRto(true);
+            g_netWant = NET_PLAYER_BASELINE | NET_BATCH | NET_QUANT | NET_PACKED | NET_TOKEN | NET_LANES;
             sendBlob(41, {g_netWant});
             platesync::reset();
             sendBlob(KIND_HELLO_BLANK_PLATES, {});  // answered together with the next one
@@ -3724,7 +3732,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         uint32_t seq = r.get<uint32_t>();
         Item it = r.item();
         if (!r.ok) break;
-        for (const Item& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got, now);
+        for (const auto& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got.item, now, got.sync);
         break;
     }
     case REL_BATCH: {
@@ -3737,8 +3745,24 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             uint32_t seq = r.get<uint32_t>();
             Item it = r.item();
             if (!r.ok) break;
-            for (const Item& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got, now);
+            for (const auto& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got.item, now, got.sync);
         }
+        break;
+    }
+    case REL_LANES: {
+        g_lastFromServer = now;
+        LaneAcks acks;
+        const auto items = g_relRecv.onLanes(r, acks, now);
+        g_relSend.onAcks(acks, now);
+        for (const auto& got : items) onItem(got.item, now, got.sync);
+        break;
+    }
+    case ACK_LANES: {
+        LaneAcks acks;
+        bool ofSync = false;
+        uint32_t after = 0;
+        acks.read(r, ofSync, after);
+        if (r.ok) g_relSend.onAcks(acks, now);
         break;
     }
     case ACK: {
@@ -7736,7 +7760,7 @@ void traceSyncSnapshot(Ped me, uint64_t now) {
                        "\"reliable_pending\":%zu,\"reliable_recv\":%u,\"last_from_server_ms\":%llu,"
                        "\"weapon\":%llu,\"health\":%d,\"my_vehicles\":%zu,\"remotes\":[",
                        g_cfg.server.c_str(), g_clock.rttMs, g_clock.have ? "true" : "false", haveSrv ? srv : 0u, g_clock.rttMs,
-                       g_relSend.pending.size(), g_relRecv.next - 1,
+                       g_relSend.waiting(), g_relRecv.items(),
                        g_lastFromServer ? (unsigned long long)(now - g_lastFromServer) : 0ull,
                        (unsigned long long)(g_sentWeapon & ~(1ull << 63)), g_sentHealth == INT32_MIN ? -1 : static_cast<int16_t>(g_sentHealth & 0xFFFF),
                        g_myVehicles.size());
@@ -7781,9 +7805,9 @@ void drawDebug(Ped me, uint64_t now) {
              g_cfg.server.c_str(), g_clock.rttMs, g_clock.have ? "ok" : "not synced", "lead");
     line(y, b, 0x80FFFFFFu);
     snprintf(b, sizeof b, "reliable lane: %zu unacked, %u received | last data from the server %llu ms ago",
-             g_relSend.pending.size(), g_relRecv.next - 1,
+             g_relSend.waiting(), g_relRecv.items(),
              g_lastFromServer ? (unsigned long long)(now - g_lastFromServer) : 0ull);
-    line(y, b, g_relSend.pending.size() > 20 ? 0xFF8080FFu : 0xFFFFFFE6u);
+    line(y, b, g_relSend.waiting() > 20 ? 0xFF8080FFu : 0xFFFFFFE6u);
     snprintf(b, sizeof b, "me: %s | weapon 0x%llX%s | health %d | my cars %zu", flagText(g_lastLocalFlags).c_str(),
              (unsigned long long)(g_sentWeapon & ~(1ull << 63)), (g_sentWeapon >> 63) ? " aiming" : "",
              g_sentHealth == INT32_MIN ? -1 : static_cast<int16_t>(g_sentHealth & 0xFFFF), g_myVehicles.size());
@@ -7914,7 +7938,7 @@ void step(uint64_t now) {
         clearerr(g_read);  // at its end now; more is written later
     }
     // The game's own items first: pieces go only while little waits on the reliable channel.
-    size_t room = g_relSend.pending.size() < 32 ? 4 : 0;
+    size_t room = g_relSend.waiting() < 32 ? 4 : 0;
     g_up.pump(now, room, [](const std::string& piece) {
         sendBlob(logup::KIND_LOG, std::vector<uint8_t>(piece.begin(), piece.end()));
     });
@@ -8912,17 +8936,21 @@ void diagFrame(Ped me, uint64_t now) {
     }
     if (g_myId >= 0) {
         const uint32_t resent = g_relSend.resentSince();
+        RelRecv &inSync = g_relRecv.sync, &inScripts = g_relRecv.scripts;
         if (g_net.got || g_net.sent)
             logf("net: sent %u (%llu B), got %u (%llu B) | reliable: %zu waiting, %u sent again, resend after %llu ms; in: held back "
-                 "%u times (avg %llu, max %llu ms)%s | ping %d ms | clock %s %lld ms",
+                 "%u times (avg %llu, max %llu ms)%s, scripts %u times (max %llu ms) | ping %d ms | clock %s %lld ms",
                  g_net.sent, (unsigned long long)g_net.sentBytes, g_net.got, (unsigned long long)g_net.gotBytes,
-                 g_relSend.pending.size(), resent, (unsigned long long)g_relSend.resendAfter(), g_relRecv.stalls,
-                 (unsigned long long)(g_relRecv.stalls ? g_relRecv.stallMsSum / g_relRecv.stalls : 0),
-                 (unsigned long long)g_relRecv.stallMsMax, g_relRecv.heldSince ? ", one waiting now" : "", g_clock.rttMs,
+                 g_relSend.waiting(), resent, (unsigned long long)g_relSend.resendAfter(), inSync.stalls,
+                 (unsigned long long)(inSync.stalls ? inSync.stallMsSum / inSync.stalls : 0),
+                 (unsigned long long)inSync.stallMsMax, inSync.heldSince ? ", one waiting now" : "", inScripts.stalls,
+                 (unsigned long long)inScripts.stallMsMax, g_clock.rttMs,
                  g_clock.have ? "offset" : "not synced", (long long)g_clock.offset);
         g_net = {};
-        g_relRecv.stalls = 0;
-        g_relRecv.stallMsSum = g_relRecv.stallMsMax = 0;
+        for (RelRecv* in : {&inSync, &inScripts}) {
+            in->stalls = 0;
+            in->stallMsSum = in->stallMsMax = 0;
+        }
     }
     if (tenth) g_meLast = now;
 }
@@ -10885,8 +10913,8 @@ void netDisconnect(uint64_t now) {
     g_lastFromServer = 0;
     g_everJoined = false;
     g_lateness.clear();
-    g_relSend = RelSend{};
-    g_relRecv = RelRecv{};
+    g_relSend = {};
+    g_relRecv = {};
     g_netCaps = 0;
     g_sessionToken.store(0, std::memory_order_relaxed);
     g_tokens.rejoin();
@@ -11450,8 +11478,8 @@ void tickBody() {
         g_lastFromServer = 0;
         g_lateness.clear();        // the ids start over too
         g_session = newSession();  // our lanes start over: a new session on the server too
-        g_relSend = RelSend{};
-        g_relRecv = RelRecv{};
+        g_relSend = {};
+        g_relRecv = {};
         g_netCaps = 0;
         g_sessionToken.store(0, std::memory_order_relaxed);
         g_tokens.rejoin();
@@ -11651,28 +11679,9 @@ void tickBody() {
         carControlsOurs(me, now);
     }
     // The reliable lane: items due (new, or not acked in time), and our ack of what came in.
-    if (g_myId >= 0) {
-        if (g_netCaps & NET_BATCH) {
-            uint32_t u = 0, m = 0;
-            g_relRecv.ackPair(u, m);
-            if (g_relSend.dueBatches(now, 32, static_cast<size_t>(g_cfg.maxDgramBytes), u, m, [](const Writer& w) { sendMsg(w); }) > 0)
-                g_relRecv.ackDue = false;
-        } else {
-            g_relSend.due(now, 32, [](const Writer& w) { sendMsg(w); });
-        }
-    }
-    if (g_relRecv.ackDue) {
-        if ((g_netCaps & NET_DELTA) && g_quantDec.hasSnapTick) {
-            sendMsg(g_relRecv.ackWithSnap(g_quantDec.lastSnapTick));
-            g_quantDec.hasSnapTick = false;
-        } else {
-            sendMsg(g_relRecv.ack());
-        }
-        g_relRecv.ackDue = false;
-    } else if ((g_netCaps & NET_DELTA) && g_quantDec.hasSnapTick) {
-        sendMsg(g_relRecv.ackWithSnap(g_quantDec.lastSnapTick));
-        g_quantDec.hasSnapTick = false;
-    }
+    if (g_myId >= 0)
+        g_relSend.flush(now, 32, static_cast<size_t>(g_cfg.maxDgramBytes), (g_netCaps & NET_BATCH) != 0, g_relRecv, [](const Writer& w) { sendMsg(w); });
+    if (g_relRecv.ackDue()) sendMsg(g_relRecv.ack());
 
     // Players who left, or the server stopped sending (out of range, or gone).
     // No news for 5 s while the server still counts it in our range (it sent no GONE): a lost stretch of the network
@@ -12044,7 +12053,7 @@ void scriptMain() {
     {
         scripts::Env env;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
-        env.pending = []() { return g_relSend.pending.size(); };
+        env.pending = []() { return g_relSend.waitingScripts(); };
         env.log = [](const char* line) { logf("%s", line); };
         env.logFile = [](const char* line) { logToFile(std::string(line).substr(0, 1023).c_str()); };
         env.myServerId = []() { return g_myId; };

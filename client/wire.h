@@ -24,6 +24,7 @@ enum : uint8_t {
     WELCOME = 10, REFUSE = 11, SNAPSHOT = 12, CONNECTING = 16, REL = 20, ACK = 21,
     REL_BATCH = 22, TOKEN_WRAP = 23, SNAPSHOT_QUANT = 24, GLOBAL_BLIPS = 25, SNAPSHOT_PACKED = 26,
     CARD = 27,  // joincard.h
+    REL_LANES = 28, ACK_LANES = 29,  // lanes.h
 };
 enum : uint8_t { SNAP_SPIN = 1, SNAP_ACK = 2 };
 enum : uint8_t {
@@ -32,7 +33,7 @@ enum : uint8_t {
 };
 enum : uint8_t {
     NET_BATCH = 1 << 0, NET_QUANT = 1 << 1, NET_DELTA = 1 << 2, NET_TOKEN = 1 << 3,
-    NET_PLAYER_BASELINE = 1 << 4, NET_PACKED = 1 << 5,
+    NET_PLAYER_BASELINE = 1 << 4, NET_PACKED = 1 << 5, NET_LANES = 1 << 6,
 };
 enum : uint8_t { ITEM_ENTITY = 1, ITEM_GONE = 2, ITEM_NODE = 3, ITEM_EVENT = 4, ITEM_CLAIM = 5, ITEM_BLOB = 6, ITEM_PLAYER_BASELINE = 7 };
 enum : uint8_t { ENTITY_PLAYER = 1, ENTITY_VEHICLE = 2, ENTITY_PED = 3 };
@@ -487,7 +488,13 @@ struct RelSend {
         resentTold = resent;
         return n;
     }
-    std::map<uint32_t, std::pair<Item, uint64_t>> pending;  // seq -> item, when last sent (0: never)
+    struct Waiting {
+        Item item;
+        uint64_t sentAt = 0;  // when last sent (0: never)
+        uint16_t back = 0;    // what it waits for on its lane and on the other (lanes.h)
+        uint32_t after = 0;
+    };
+    std::map<uint32_t, Waiting> pending;  // seq -> item
     struct First { uint64_t at; bool again; };
     std::map<uint32_t, First> firstSent;                     // when each of them first went out, and whether it did again since
     double srtt = -1;                                        // smoothed round trip, ms (-1: none yet)
@@ -503,8 +510,8 @@ struct RelSend {
     uint32_t fastResents = 0;
     std::map<uint32_t, uint64_t> fastDue;
     uint64_t resendMs = 200, minResendMs = 60;
-    uint32_t push(const Item& it) {
-        pending[next] = {it, 0};
+    uint32_t push(const Item& it, uint16_t back = 0, uint32_t after = 0) {
+        pending[next] = {it, 0, back, after};
         return next++;
     }
     uint64_t resendAfter() const {
@@ -520,16 +527,17 @@ struct RelSend {
     // The round trip (ms), once an ACK came: measured, or from when an item first went out if no wait is long enough to
     // measure it (200 ms or more: a far player), which is too long by a wait when that first one was lost. -1: not known.
     double roundTrip() const { return srtt >= 0 ? srtt : rough; }
-    template <typename F> void due(uint64_t now, size_t max, F send) {
-        size_t n = 0;
+    // The items to send now (new, or not acked in time), oldest first; they count as sent.
+    std::vector<std::pair<uint32_t, const Waiting*>> pick(uint64_t now, size_t max) {
+        std::vector<std::pair<uint32_t, const Waiting*>> picked;
         uint64_t wait = resendAfter();
         uint64_t fastCool = srtt >= 0 ? static_cast<uint64_t>(std::max(25.0, std::min(150.0, srtt * 0.6))) : 40;
         for (auto& [seq, e] : pending) {
-            if (n >= max) break;
-            if (e.second) {
+            if (picked.size() >= max) break;
+            if (e.sentAt) {
                 auto fi = fastDue.find(seq);
-                bool isFast = fastRetransmit && fi != fastDue.end() && now >= fi->second && (now - e.second) >= fastCool;
-                if (!isFast && now - e.second < wait) continue;
+                bool isFast = fastRetransmit && fi != fastDue.end() && now >= fi->second && (now - e.sentAt) >= fastCool;
+                if (!isFast && now - e.sentAt < wait) continue;
                 ++resent;
                 if (isFast) {
                     ++fastResents;
@@ -539,39 +547,24 @@ struct RelSend {
             } else {
                 firstSent[seq] = {now, false};
             }
-            e.second = now ? now : 1;
+            e.sentAt = now ? now : 1;
+            picked.push_back({seq, &e});
+        }
+        return picked;
+    }
+    template <typename F> void due(uint64_t now, size_t max, F send) {
+        for (const auto& [seq, e] : pick(now, max)) {
             Writer w(REL);
             w.put<uint32_t>(seq);
-            w.item(e.first);
+            w.item(e->item);
             send(w);
-            ++n;
         }
     }
     // N1: Packs due items into REL_BATCH datagrams up to maxBytes with piggybacked ACK (ackUpto, ackMask).
     // Returns number of batch datagrams emitted.
     template <typename F>
     size_t dueBatches(uint64_t now, size_t maxItems, size_t maxBytes, uint32_t ackUpto, uint32_t ackMask, F send) {
-        std::vector<std::pair<uint32_t, const Item*>> picked;
-        uint64_t wait = resendAfter();
-        uint64_t fastCool = srtt >= 0 ? static_cast<uint64_t>(std::max(25.0, std::min(150.0, srtt * 0.6))) : 40;
-        for (auto& [seq, e] : pending) {
-            if (picked.size() >= maxItems) break;
-            if (e.second) {
-                auto fi = fastDue.find(seq);
-                bool isFast = fastRetransmit && fi != fastDue.end() && now >= fi->second && (now - e.second) >= fastCool;
-                if (!isFast && now - e.second < wait) continue;
-                ++resent;
-                if (isFast) {
-                    ++fastResents;
-                    fastDue.erase(fi);
-                }
-                firstSent[seq].again = true;
-            } else {
-                firstSent[seq] = {now, false};
-            }
-            e.second = now ? now : 1;
-            picked.push_back({seq, &e.first});
-        }
+        const auto picked = pick(now, maxItems);
         if (picked.empty()) return 0;
         if (maxBytes < 256) maxBytes = 256;
         size_t sentBatches = 0;
@@ -584,10 +577,10 @@ struct RelSend {
             w.put<uint8_t>(0);
             uint8_t count = 0;
             while (idx < picked.size() && count < 255) {
-                size_t need = 4 + itemWireSize(*picked[idx].second);
+                size_t need = 4 + itemWireSize(picked[idx].second->item);
                 if (count > 0 && w.b.size() + need > maxBytes) break;
                 w.put<uint32_t>(picked[idx].first);
-                w.item(*picked[idx].second);
+                w.item(picked[idx].second->item);
                 ++count;
                 ++idx;
             }
@@ -607,12 +600,12 @@ struct RelSend {
         }
     }
     // now 0: no round trip sample (an older caller).
-    void onAck(uint32_t upto, uint32_t mask, uint64_t now = 0) {
+    void onAck(uint32_t upto, uint64_t mask, uint64_t now = 0) {
         std::vector<uint32_t> acked;
         uint32_t highest = upto;
         for (auto it = pending.begin(); it != pending.end() && it->first <= upto; ++it) acked.push_back(it->first);
-        for (uint32_t i = 0; i < 32; ++i)
-            if (mask & (1u << i)) {
+        for (uint32_t i = 0; i < 64; ++i)
+            if (mask >> i & 1) {
                 uint32_t s = upto + 2 + i;
                 acked.push_back(s);
                 highest = s;
@@ -643,7 +636,7 @@ struct RelSend {
         }
         if (fastRetransmit && mask != 0) {
             for (auto& [seq, e] : pending) {
-                if (e.second && static_cast<int32_t>(highest - seq) > 0) fastDue.emplace(seq, now);
+                if (e.sentAt && static_cast<int32_t>(highest - seq) > 0) fastDue.emplace(seq, now);
             }
         }
     }
@@ -651,44 +644,78 @@ struct RelSend {
 
 struct RelRecv {
     uint32_t next = 1;
-    std::map<uint32_t, Item> early;
+    struct Early {
+        Item item;
+        uint16_t back = 0;   // the item this many before it is what it waits for (0: everything before it, 0xFFFF: nothing)
+        uint32_t after = 0;  // and everything up to here on the other lane (lanes.h)
+        bool given = false;  // handed over already
+    };
+    std::map<uint32_t, Early> early;  // what came past `next`, and `next` itself while it waits for the other lane
+    size_t held = 0;                  // those of them not handed over
     bool ackDue = false;
-    // Held back: items that came but wait for a lost one before them (the lane is in order, so a shot, a jump or a
+    // Held back: items that came but wait for a lost one before them (without lanes.h a shot, a jump or a
     // node waits behind a lost chat line or log piece). For the client's "net:" line; `now` 0: not measured.
     uint64_t heldSince = 0;              // when the first of them came (0: none waits)
     uint32_t stalls = 0;                 // times the lane was held back
     uint64_t stallMsSum = 0, stallMsMax = 0;
     std::vector<Item> onRel(uint32_t seq, Item it, uint64_t now = 0) {
-        ackDue = true;
         std::vector<Item> out;
-        uint32_t ahead = seq - next;
-        if (ahead >= 4096) return out;  // already delivered
-        if (ahead > 0) {
-            early[seq] = std::move(it);
-            if (now && !heldSince) heldSince = now;
-            return out;
-        }
-        out.push_back(std::move(it));
-        ++next;
-        for (auto f = early.find(next); f != early.end(); f = early.find(next)) {
-            out.push_back(std::move(f->second));
+        hold(seq, 0, 0, std::move(it));
+        release(0, now, [&](Item&& got) { out.push_back(std::move(got)); });
+        return out;
+    }
+    // Takes an item in, to be handed over by release().
+    void hold(uint32_t seq, uint16_t back, uint32_t after, Item it) {
+        ackDue = true;
+        if (seq - next >= 4096) return;  // already delivered
+        if (early.try_emplace(seq, Early{std::move(it), back, after, false}).second) ++held;
+    }
+    // Hands over what waits for nothing any more, oldest first. `other`: how far the other lane is.
+    template <typename F> void release(uint32_t other, uint64_t now, F give) {
+        auto reached = [&](const Early& e) { return !e.after || static_cast<int32_t>(other - e.after) >= 0; };
+        auto hand = [&](Early& e) {
+            e.given = true;
+            --held;
+            give(std::move(e.item));
+        };
+        for (auto f = early.find(next); f != early.end() && reached(f->second); f = early.find(next)) {
+            if (!f->second.given) hand(f->second);
             early.erase(f);
             ++next;
         }
-        if (heldSince && early.empty()) {
-            uint64_t held = now > heldSince ? now - heldSince : 0;
+        // Past the gap: each waits for one before it, so one look in order finds them all.
+        if (held)
+            for (auto& [seq, e] : early) {
+                if (e.given || !e.back || !reached(e)) continue;
+                const uint32_t before = seq - e.back;
+                const auto f = early.find(before);
+                if (e.back == 0xFFFF || static_cast<int32_t>(before - next) < 0 || (f != early.end() && f->second.given)) hand(e);
+            }
+        if (held) {
+            if (now && !heldSince) heldSince = now;
+        } else if (heldSince) {
+            const uint64_t ms = now > heldSince ? now - heldSince : 0;
             ++stalls;
-            stallMsSum += held;
-            if (held > stallMsMax) stallMsMax = held;
+            stallMsSum += ms;
+            if (ms > stallMsMax) stallMsMax = ms;
             heldSince = 0;
         }
-        return out;
     }
-    void ackPair(uint32_t& upto, uint32_t& mask) const {
+    // What came, handed over or not: `upto` and bit i of `mask` for upto + 2 + i.
+    void ackWide(uint32_t& upto, uint64_t& mask) const {
         upto = next - 1;
         mask = 0;
-        for (uint32_t i = 0; i < 32; ++i)
-            if (early.count(upto + 2 + i)) mask |= 1u << i;
+        for (const auto& [seq, e] : early) {
+            const uint32_t ahead = seq - upto;
+            if (ahead == 1) upto = seq;
+            else if (ahead <= 65) mask |= 1ull << (ahead - 2);
+            else break;
+        }
+    }
+    void ackPair(uint32_t& upto, uint32_t& mask) const {
+        uint64_t wide = 0;
+        ackWide(upto, wide);
+        mask = static_cast<uint32_t>(wide);
     }
     Writer ack() const {
         Writer w(ACK);

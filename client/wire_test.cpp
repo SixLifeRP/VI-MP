@@ -22,6 +22,7 @@
 #include <set>
 
 #include "wire.h"
+#include "lanes.h"
 #include "anim.h"
 #include "latent.h"
 #include "vehstate.h"
@@ -56,8 +57,8 @@ struct Client {
     SOCKET s = INVALID_SOCKET;
     sockaddr_in server{};
     int id = -1;
-    RelSend tx;
-    RelRecv rx;
+    Outgoing tx;
+    Incoming rx;
     ClockSync clock;
     std::map<uint16_t, Remote> remotes;
     std::set<uint16_t> gone;
@@ -88,7 +89,7 @@ struct Client {
     uint8_t netCaps = 0;
     uint32_t sessionToken = 0;
     QuantDecoder qdec;
-    uint32_t quantSnaps = 0, batchRx = 0, tokenRx = 0;
+    uint32_t quantSnaps = 0, batchRx = 0, laneRx = 0, tokenRx = 0;
     uint64_t session = 0;
     struct Hurt { uint16_t from, damage; uint64_t weapon; };
     std::vector<Hurt> hurts;
@@ -263,6 +264,10 @@ struct Client {
             }
             if (it.blobKind == 41 && !d.empty()) {
                 netCaps = d[0];
+                if (netCaps & NET_LANES) {
+                    tx.split();
+                    rx.lanes = true;
+                }
                 if ((netCaps & NET_TOKEN) && d.size() >= 5) std::memcpy(&sessionToken, d.data() + 1, 4);
             }
             break;
@@ -358,7 +363,6 @@ struct Client {
                 if (qdec.decode(ptr, len, tick, hasAck, au, am, entries)) {
                     ++quantSnaps;
                     if (hasAck) tx.onAck(au, am, now);
-                    if (netCaps & NET_DELTA) rx.ackDue = true;
                     for (const auto& e : entries) {
                         auto f = remotes.find(e.net);
                         if (f != remotes.end()) {
@@ -373,7 +377,7 @@ struct Client {
                 uint32_t sq = r.get<uint32_t>();
                 Item it = r.item();
                 if (r.ok)
-                    for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
+                    for (const auto& got : rx.onRel(sq, std::move(it))) onItem(got.item);
                 break;
             }
             case REL_BATCH: {
@@ -386,9 +390,26 @@ struct Client {
                         uint32_t sq = r.get<uint32_t>();
                         Item it = r.item();
                         if (r.ok)
-                            for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
+                            for (const auto& got : rx.onRel(sq, std::move(it))) onItem(got.item);
                     }
                 }
+                break;
+            }
+            case REL_LANES: {
+                LaneAcks acks;
+                const auto items = rx.onLanes(r, acks, now);
+                tx.onAcks(acks, now);
+                ++laneRx;
+                if (!r.ok) ++badTails;
+                for (const auto& got : items) onItem(got.item);
+                break;
+            }
+            case ACK_LANES: {
+                LaneAcks acks;
+                bool ofSync = false;
+                uint32_t after = 0;
+                acks.read(r, ofSync, after);
+                if (r.ok) tx.onAcks(acks, now);
                 break;
             }
             case ACK: {
@@ -425,20 +446,8 @@ struct Client {
             send(w);
             lastPing[k] = now;
         }
-        bool piggybacked = false;
-        if (id >= 0) {
-            if (netCaps & NET_BATCH) {
-                uint32_t au = 0, am = 0;
-                rx.ackPair(au, am);
-                if (tx.dueBatches(now, 32, 1200, au, am, [this](const Writer& w) { send(w); }) > 0) piggybacked = true;
-            } else {
-                tx.due(now, 32, [this](const Writer& w) { send(w); });
-            }
-        }
-        if (rx.ackDue && (!piggybacked || ((netCaps & NET_DELTA) && qdec.hasSnapTick))) {
-            send((netCaps & NET_DELTA) && qdec.hasSnapTick ? rx.ackWithSnap(qdec.lastSnapTick) : rx.ack());
-            rx.ackDue = false;
-        }
+        if (id >= 0) tx.flush(now, 32, 1200, (netCaps & NET_BATCH) != 0, rx, [this](const Writer& w) { send(w); });
+        if (rx.ackDue()) send(rx.ack());
     }
 
     void move(const Pose& p, uint64_t now, int net = -1) {
@@ -1049,7 +1058,7 @@ void tuningTest(Client& a, Client& b) {
     };
     if (!waitFor("tuning: both clients joined", [&] { return a.id >= 0 && b.id >= 0; })) return;
     for (Client* peer : {&a, &b}) {
-        if (g_phase0) peer->blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+        if (g_phase0) peer->blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN | NET_LANES)});
         peer->blob(10, {}); // HELLO_VEHICLES
     }
     if (!waitFor("tuning: both negotiated vehicles", [&] { return a.vehicles && b.vehicles; })) return;
@@ -1091,7 +1100,7 @@ void tuningTest(Client& a, Client& b) {
     other.model ^= 1;
     a.blob(KIND_TUNING, vehicleTuning(a.car, 0, 2, other));
     if (!waitFor("tuning: server acknowledged rejected inputs", [&] {
-        return a.tx.pending.empty() && b.tx.pending.empty();
+        return !a.tx.waiting() && !b.tx.waiting();
     })) return;
     for (uint32_t i = 1000; kit.installed.size() < 512; ++i) kit.installed.push_back(i);
     const auto large = vehicleTuning(a.car, 0, 2, kit);
@@ -1183,8 +1192,8 @@ int main(int argc, char** argv) {
         static bool helloV[2] = {false, false};
         if (a.id >= 0 && !helloV[0]) {
             if (g_phase0) {
-                a.tx.rtoMode = a.tx.fastRetransmit = true;
-                a.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+                a.tx.setRto(true);
+                a.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN | NET_LANES)});
             }
             a.blob(KIND_HELLO_PLATES, {});
             a.blob(10, {});
@@ -1194,8 +1203,8 @@ int main(int argc, char** argv) {
         }
         if (b.id >= 0 && !helloV[1]) {
             if (g_phase0) {
-                b.tx.rtoMode = b.tx.fastRetransmit = true;
-                b.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+                b.tx.setRto(true);
+                b.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN | NET_LANES)});
             }
             b.blob(KIND_HELLO_PLATES, {});
             b.blob(10, {});
@@ -1467,7 +1476,7 @@ int main(int argc, char** argv) {
             check(lag >= -20 && lag < 400, "A's poses are on B's clock");
         }
     }
-    check(a.tx.pending.empty(), "everything A sent was acked");
+    check(!a.tx.waiting(), "everything A sent was acked");
     if (b.combat) {
         check(a.combat && b.pvpRule == 2, "both are told the server takes hits, rule on");
         bool ok = b.hurts.size() == 2 && b.hurts[0].from == a.id && b.hurts[0].damage == 30 && b.hurts[0].weapon == kPistol &&
@@ -1504,13 +1513,14 @@ int main(int argc, char** argv) {
 
     if (g_phase0) {
         // A legacy request still includes NET_DELTA. The server reserves that bit and never answers it.
-        const uint8_t want = NET_BATCH | NET_QUANT | NET_TOKEN;
-        check(a.netCaps == want && b.netCaps == want, "Phase 0: both negotiated NET_BATCH|NET_QUANT|NET_TOKEN without NET_DELTA");
+        const uint8_t want = NET_BATCH | NET_QUANT | NET_TOKEN | NET_LANES;
+        check(a.netCaps == want && b.netCaps == want, "Phase 0: both negotiated NET_BATCH|NET_QUANT|NET_TOKEN|NET_LANES without NET_DELTA");
         check(a.sessionToken != 0 && b.sessionToken != 0 && a.sessionToken != b.sessionToken,
               "Phase 0: distinct non-zero per-session tokens assigned");
         check(a.tokenRx > 0 && b.tokenRx > 0, "Phase 0: TOKEN_WRAP datagrams exchanged live");
         check(a.quantSnaps > 0 && b.quantSnaps > 0, "Phase 0: SNAPSHOT_QUANT datagrams decoded live");
-        check(a.batchRx > 0 && b.batchRx > 0, "Phase 0: REL_BATCH datagrams decoded live");
+        check(a.laneRx > 0 && b.laneRx > 0, "both reliable lanes: REL_LANES datagrams decoded live");
+        check(a.tx.sync.next > 1 && b.tx.sync.next > 1, "both reliable lanes: ours carry our items");
     }
 
     // A leaves (BYE three times: it may be lost): B is told.

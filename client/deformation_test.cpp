@@ -1,5 +1,6 @@
 // Real C++ state machine and packet decoder. Only handles, native calls and the reliable lane are simulated.
 #include "wire.h"
+#include "lanes.h"
 #include "dentpacket.h"
 #include <cstdio>
 #include <limits>
@@ -18,7 +19,7 @@ std::map<int, Mine> g_myVehicles;
 std::map<uint16_t, Remote> g_remotes;
 std::map<uint16_t, int> g_netOwner;
 int g_myId = 1, g_sentVeh = (9 << 8) | 255;
-RelSend g_relSend;
+Outgoing g_relSend;
 namespace trafficsync {
 struct Traffic { uint16_t net; Vehicle ref; };
 struct { std::map<int, Traffic> mine; } g;

@@ -1,6 +1,7 @@
 // Run the actual tuning state machine, wire codec and refit planner against a
 // simulated game and reliable transport. No SDK, game process or socket needed.
 #include "wire.h"
+#include "lanes.h"
 #include "tuning_replica.h"
 #include "tuning_pace.h"
 #include "gamehost/runtime.h"
@@ -48,7 +49,7 @@ struct Fixture {
     uint64_t now = 0;
     std::vector<std::vector<uint8_t>> uploads;
 } game;
-RelSend g_relSend;
+Outgoing g_relSend;
 void logf(const char*, ...) {}
 void sendBlob(uint8_t kind, const std::vector<uint8_t>& data) {
     if (kind == KIND_HELLO_TUNING && data.empty()) ++game.hellos;
@@ -160,7 +161,7 @@ void connect(bool owner) {
     g_myVehicles.clear();
     g_remotes.clear();
     vsync::g_copies.clear();
-    g_relSend.pending.clear();
+    g_relSend = {};
     hello();
     introduce(kNet, true);
     appearance(kNet, kModel);

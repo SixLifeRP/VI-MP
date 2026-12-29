@@ -136,7 +136,7 @@ void schedule(Car& c, const std::string& packet) {
 }
 
 bool propose(uint16_t net, Car& c, uint64_t now) {
-    if (!ours(net) || c.apply || c.wanted.empty() || now < c.retryAt || g_relSend.pending.size() >= 128) return false;
+    if (!ours(net) || c.apply || c.wanted.empty() || now < c.retryAt || g_relSend.waitingSync() >= 128) return false;
     // REL already resends lost fragments. Retry the same revision if a report raced its first pose/model.
     if (c.sent.empty()) c.sent = c.wanted;
     sendBlob(KIND_DEFORMATION, deformation(net, c.epoch, nextVersion(c.version), c.sent));
