@@ -29,6 +29,7 @@ pub mod ident;
 pub mod integrity;
 pub mod keys;
 pub mod luaval;
+pub mod made;
 pub mod manager;
 pub mod master;
 pub mod observability;
@@ -637,6 +638,8 @@ pub mod removal {
     pub const EXPIRED: &str = "expired";
     /// The server already kept as many vehicles as it can: the one kept longest goes.
     pub const LIMIT: &str = "limit";
+    /// The resource whose server script made it stopped.
+    pub const STOPPED: &str = "stopped";
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -965,8 +968,10 @@ struct Entity {
     /// Seats taken by a jack: seat -> (the player pulled out, until when its VEHICLE node naming that seat is not
     /// taken as sitting there again; JACK_HOLD_MS).
     jacked: BTreeMap<i8, (u16, u64)>,
-    /// The server keeps it since then (owner 0).
+    /// The server keeps it since then (owner 0). Not one a script made: that one is not waiting for anyone.
     kept_since: Option<u64>,
+    /// The resource whose server script made it (made.rs), until that stops.
+    made_by: Option<Box<str>>,
     /// Routing bucket; player entities use the same number as their [`Player::bucket`].
     bucket: i32,
     /// How far away observers can see this entity. Goes away with the network ID.
@@ -1004,6 +1009,7 @@ impl Entity {
             seats: BTreeMap::new(),
             jacked: BTreeMap::new(),
             kept_since: None,
+            made_by: None,
             bucket: entities::DEFAULT_BUCKET,
             culling_radius: None,
             flying: false,
@@ -1034,6 +1040,7 @@ pub struct Core {
     entities: BTreeMap<u16, Entity>,
     /// When each network id that nothing has now was given back.
     given_back: HashMap<u16, u64>,
+    script_ids: made::ScriptIds,
     next_id: u16,
     next_generation: u64,
     tick: u32,
@@ -1212,6 +1219,7 @@ impl Core {
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
             given_back: HashMap::new(),
+            script_ids: made::ScriptIds::default(),
             next_id: 0,
             next_generation: 0,
             tick: 0,
@@ -2223,7 +2231,7 @@ impl Core {
     fn free_id(&mut self) -> (u16, u64) {
         let mut tried = 0;
         loop {
-            self.next_id = if self.next_id >= deferral::TEMP_IDS - 1 { 1 } else { self.next_id + 1 };
+            self.next_id = if self.next_id >= self.script_ids.last_other() { 1 } else { self.next_id + 1 };
             let id = self.next_id;
             tried += 1;
             let rests = tried < deferral::TEMP_IDS && self.given_back.get(&id).is_some_and(|at| self.now.saturating_sub(*at) < ID_RESTS_MS);
@@ -4358,16 +4366,23 @@ impl Core {
         let Some(e) = self.entities.get(&net).filter(|e| e.kind != ENTITY_PLAYER && e.generation == generation) else { return false };
         let owner = e.owner;
         self.log.push(format!("entity {net}: deleted by a script (it was {}'s)", self.who(owner)));
-        self.remove_entity(net, removal::DELETED);
+        self.take_away(net, removal::DELETED);
+        true
+    }
+
+    /// Removes an entity from its owner's game too, which `remove_entity` takes for the one that said it is gone.
+    fn take_away(&mut self, net: u16, reason: &'static str) {
+        let owner = self.entities.get(&net).map_or(0, |e| e.owner);
+        self.remove_entity(net, reason);
         if let Some(p) = self.players.get_mut(&owner) {
             p.tx.push(Item::Gone { net });
         }
-        true
     }
 
     fn remove_entity(&mut self, net: u16, reason: &'static str) {
         if let Some(e) = self.entities.remove(&net) {
             self.given_back.insert(net, self.now);
+            self.script_ids.given_back(net, self.now);
             self.script_in.push(ScriptIn::EntityRemoved { net, owner: e.owner, kind: e.kind, reason });
         }
         self.traffic.remove(net);
@@ -4574,7 +4589,7 @@ impl Core {
                 continue;
             }
             match e.pose {
-                Some((_, pose)) if e.kind == ENTITY_VEHICLE && (anyone || e.has_vehicle_snapshot()) => {
+                Some((_, pose)) if e.kind == ENTITY_VEHICLE && (anyone || e.has_vehicle_snapshot() || e.made_by.is_some()) => {
                     let to = self.nearest_capable(pose.pos, &[], net).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
                 }
@@ -4730,7 +4745,7 @@ impl Core {
         e.seq_known = false;
         e.handed_at = (to != 0).then_some(now);
         e.last_hand_at = Some(now);
-        e.kept_since = (to == 0).then_some(now);
+        e.kept_since = (to == 0 && e.made_by.is_none()).then_some(now);
         let epoch = e.epoch;
         let bucket = e.bucket;
         if let Some(p) = self.players.get_mut(&to) {
@@ -5264,7 +5279,8 @@ impl Core {
         let mut seen = HashSet::new();
         for (&net, e) in &self.entities {
             let ped = e.kind == ENTITY_PED;
-            if !(e.kind == ENTITY_VEHICLE || ped && self.cfg.npc_handover) || e.handed_at.is_some() {
+            // A person a script made stands where it was put, and no game runs it.
+            if !(e.kind == ENTITY_VEHICLE || ped && self.cfg.npc_handover && e.made_by.is_none()) || e.handed_at.is_some() {
                 continue;
             }
             let Some((_, pose)) = e.pose else { continue };
@@ -5289,8 +5305,9 @@ impl Core {
                 if !able || id == e.owner || p.bucket != e.bucket || e.skipped.contains(&id) {
                     continue;
                 }
-                // On reconnect wait for the copy's ENTITY, model and pose before promoting it.
-                if e.has_vehicle_snapshot() && !p.sees.contains(&net) {
+                // On reconnect wait for the copy's ENTITY, model and pose before promoting it. The same for one a script
+                // made: no game had it before.
+                if (e.has_vehicle_snapshot() || e.made_by.is_some()) && !p.sees.contains(&net) {
                     continue;
                 }
                 let Some(at) = self.player_pos(id) else { continue };
@@ -5308,7 +5325,9 @@ impl Core {
                     now
                 }
             };
-            if e.owner == 0 || now.saturating_sub(since) >= AREA_DWELL_MS {
+            // One a script just made: their game needs a moment to make its copy, or it could not answer the hand-over.
+            let first = e.made_by.is_some() && e.last_hand_at.is_none();
+            if e.owner == 0 && !first || now.saturating_sub(since) >= AREA_DWELL_MS {
                 moves.push((net, to, ped));
             }
         }

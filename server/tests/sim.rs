@@ -20,6 +20,8 @@ mod stun;
 mod blast;
 #[path = "scenarios/delete.rs"]
 mod delete;
+#[path = "scenarios/made.rs"]
+mod made;
 #[path = "scenarios/emote.rs"]
 mod emote;
 #[path = "scenarios/fuel.rs"]

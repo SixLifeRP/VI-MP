@@ -214,6 +214,40 @@ a name as proof that an entity still has the same identity.
 Both explicit resolvers are available in Lua, JavaScript and C#. They resolve the current mapping, not an entity's history.
 Resolve again after yielding; do not cache handles across a stream-out or a reused network ID.
 
+### Vehicles and people made by the server
+
+`CreateVehicle` and `CreatePed` in a server script make an entity that is everyone's: the server has it from the start, with
+a network ID, and the game of each player in range makes it, whoever joins later too. No client script is needed, and
+players on an older client see it as well.
+
+```lua
+RegisterCommand('garage', function(source)
+    local at = GetEntityCoords(GetPlayerPed(source))
+    local car = CreateVehicle('0xAB8A9425D879B1C4', at.x + 4.0, at.y, at.z, 0.0)
+    if car == 0 then return end
+    Entity(car).state.owner = source
+    SetVehicleNumberPlateText(car, 'GARAGE')
+end, false)
+```
+
+- **Nothing waits.** The ID comes back at once and works on the next line: state bags, `SetEntityRoutingBucket`,
+  `SetVehicleNumberPlateText`, `SetEntityDistanceCullingRadius`, `DeleteEntity`. There is no need for a thread.
+- **The model** is a 64-bit key (`GetEntityModel`) or a name. `GetHashKey` gives a 32-bit hash, which no model has: refused.
+  The server has no list of the game's models, so for a wrong name it still makes an entity, which no game shows
+  (`vimp.log` says so).
+- **A vehicle** belongs to no one (`NetworkGetEntityOwner` is `-1`) until a player gets in, pushes it, aims at it or stays near
+  it for 5 s. Then their game runs it, as any vehicle. Until then it stays exactly where it was put, in the air too.
+  `vimp_vehicle_keep` does not count for it: it is there until a script deletes it.
+- **A person** stands where they are put. No game runs them, so they do nothing, nothing hurts them (a client older than
+  this may show its own player that a shot did), and `SetEntityCoords` and `SetEntityHeading` move them.
+- **They go with the resource** when it stops, but a vehicle someone sits in stays, and is an ordinary one from then on.
+- There may be 4096 in all; the ID of a deleted one is free again after 30 s. Each game shows what is in range, and shows
+  only so many vehicles at once, so do not put hundreds in one place.
+- Props are not made here yet: `CreateObject` with `isNetwork` in a client script ([MAPS.md](MAPS.md)).
+
+In C# these are `API.CreateVehicle`, `API.CreateVehicleServerSetter` and `API.CreatePed`, with the model as a `string` or
+a `ulong`. In JavaScript pass the key as a string: a number loses its last digits.
+
 ### Players, entities & isolation (routing buckets)
 
 | Function | Arguments & units | Returns | Notes |
@@ -232,6 +266,9 @@ Resolve again after yielding; do not cache handles across a stream-out or a reus
 | `GetPlayerPed(id)` | `id` | `integer` | On server, equals the player's entity/server ID. |
 | `DoesEntityExist(ent)` | `ent: integer` | `boolean` | True for connected players or tracked vehicles/NPCs. |
 | `DeleteEntity(ent)` / `DeleteVehicle(veh)` | `ent: integer` (vehicle network id) | `boolean` | Deletes a vehicle for everyone, its owner's game included; usable inside `entityCreated`. `false` for a player's ped or an entity that does not exist. The next read of it in the same handler finds nothing. A client from before this keeps the vehicle for its own player, and no one else sees it. Props made with `CreateObject` are not entities of the server. |
+| `CreateVehicle(model, x, y, z [, heading])`, `CreateVehicleServerSetter(model, type, x, y, z [, heading])` | `model: integer \| string` (**64-bit model key** or the model's name), coords (**meters**, or a `vector3`), `heading` (**radians**, default `0`) | `integer`, `reason?: string` | The network ID of a new vehicle, at once, or `0` and why. See [Vehicles and people made by the server](#vehicles-and-people-made-by-the-server). |
+| `CreatePed(pedType, model, x, y, z [, heading])` | as `CreateVehicle`; `pedType` is not used | `integer`, `reason?: string` | The same for a person who stands where they are put. |
+| `GetModelKey(name)` | `name: string` | `integer` (**64-bit key**) | The game's key of a model's name. It does not say whether the game has that model. |
 | `GetEntityCoords(ent)` | `ent: integer` | `vector3` (**meters**) | Last reported world position, or `vector3(0, 0, 0)`. |
 | `GetEntityType(ent)` | `ent: integer` | `integer` | `1` a person (a player or an NPC), `2` a vehicle, `0` nothing. |
 | `IsPedAPlayer(ped)` | `ped: integer` | `boolean` | True for a player, false for an NPC. |
@@ -446,8 +483,8 @@ the next refresh. Client-side resource discovery is unchanged.
 | `playerEnteredScope` | `nil` | No | `(playerId, forPlayerId)` | `playerId` entered `forPlayerId`'s scope in the same bucket. |
 | `playerLeftScope` | `nil` | No | `(playerId, forPlayerId)` | `playerId` left `forPlayerId`'s scope or bucket. |
 | `onColshapeEnter`, `onColshapeExit` | — | No | `(entity, shape)`: see [Zones](#zones-colshapes-shared). |
-| `entityCreated` | owner ID | No | `(entityNetId, ownerId, kind)` | Synced entity claimed (`kind`: `2` = vehicle, `3` = NPC ped). |
-| `entityRemoved` | last owner ID (`nil` when the server kept it) | No | `(entityNetId, ownerId, kind, reason)` | Synced vehicle or NPC ped gone. `ownerId`: whose game had it last, `0` when the server kept it (that player may have just left). `reason`: `gone` (its game removed it), `deleted` (a script's DeleteEntity), `released` (its game let it go and no one could take it), `left` (its owner left and no one could take it), `silent` (no pose after a handover and no one could take it), `expired` (kept longer than `vimp_vehicle_keep`), `limit` (the server kept as many vehicles as it can: the one kept longest goes). Runs before the entity is forgotten: `GetEntityCoords`, `GetEntityModel` and `Entity(id).state` still give what it last was. Not for a player's own entity (`playerDropped`). FiveM gives only the entity. |
+| `entityCreated` | owner ID | No | `(entityNetId, ownerId, kind)` | Synced entity claimed (`kind`: `2` = vehicle, `3` = NPC ped), or made by a server script (`ownerId` `0`). |
+| `entityRemoved` | last owner ID (`nil` when the server kept it) | No | `(entityNetId, ownerId, kind, reason)` | Synced vehicle or NPC ped gone. `ownerId`: whose game had it last, `0` when the server kept it (that player may have just left). `reason`: `gone` (its game removed it), `deleted` (a script's DeleteEntity), `released` (its game let it go and no one could take it), `left` (its owner left and no one could take it), `silent` (no pose after a handover and no one could take it), `expired` (kept longer than `vimp_vehicle_keep`), `limit` (the server kept as many vehicles as it can: the one kept longest goes), `stopped` (the resource whose server script made it stopped). Runs before the entity is forgotten: `GetEntityCoords`, `GetEntityModel` and `Entity(id).state` still give what it last was. Not for a player's own entity (`playerDropped`). FiveM gives only the entity. |
 | `playerModelChanged` | player ID | No | `(playerId, modelHex, prevModelHex)` | **VI:MP:** 64-bit hex model keys (`"0x..."`, prev is all zeros initially). |
 | `entityModelChanged` | owner ID | No | `(entityNetId, ownerId, kind, modelHex, prevModelHex)` | **VI:MP:** non-player entity model reported/changed. |
 | `playerWeaponChanged` | player ID | No | `(playerId, weaponHex)` | **VI:MP:** player's held weapon changed (`"0x0000000000000000"` = unarmed). |

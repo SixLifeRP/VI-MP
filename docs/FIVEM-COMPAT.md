@@ -283,7 +283,7 @@ Lua functions from game natives. The overlap by group gives a first indication o
 - The "disabled" variants of the controls (`IsDisabledControlPressed`): the game has the normal ones.
 - Creation: GTA VI creates asynchronously (`VI_CREATE_PED_ASYNC`, `VI_CREATE_VEHICLE_ASYNC`,
   `VI_CREATE_OBJECT_ASYNC`). `CreateVehicle`, `CreateObject` and `CreatePed` are offered with FiveM's signature by waiting
-  inside the script's thread (docs/CLIENT-API.md). A ped is on that client only, its heading is in radians and it goes
+  inside the script's thread, several at the same time (docs/CLIENT-API.md). A ped is on that client only, its heading is in radians and it goes
   with its resource. `map` files and `stream/` folders: docs/MAPS.md.
 
 **Needs research, one by one.**
@@ -505,8 +505,10 @@ the server and a distance filter. Cars are in progress.
   or provide client-side pool access.
 - Routing buckets: separate worlds on the same server. One number per player and per entity, and one more filter
   where distance is filtered today.
-- Creating entities from the server (server-side `CreateVehicle`, `CreatePed`, `CreateObject`): the server asks a
-  nearby client to create it and registers it.
+- Creating entities from the server: done for `CreateVehicle`, `CreateVehicleServerSetter` and `CreatePed`
+  ([SERVER-API.md](SERVER-API.md#vehicles-and-people-made-by-the-server)). The server has the entity from the start and every
+  game in range makes it. Unlike FiveM's, the ID is there at once, headings are in radians, and a person is run by no game:
+  they stand still. `CreateObject` on the server is not there yet.
 - Ownership change (`NetworkRequestControlOfEntity`).
 
 **Partial forever, unless the game's netcode turns up.**

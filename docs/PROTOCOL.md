@@ -314,6 +314,12 @@ blob, takes part; an older client or server ignores the blob and everything stay
   changed hands 3 s ago or more (two players pushing the same car do not pass it back and forth on every touch). Else
   the PUSH is ignored. Our copy becomes our car, simulated by our game, so it moves as we push it. An older server
   never sets bit 1 and is sent no PUSH; an older client never sends one, and pushes the copy as before.
+- Made by a server script (after 0.3.9, W13): `CreateVehicle` and `CreatePed` on the server make an entity with owner 0 that
+  no game ever claimed. ENTITY, its APPEARANCE node (and HEALTH for a person), OWNER for a vehicle and its pose reach who
+  comes in range as those of a vehicle the server keeps, so there is no new message and an older client shows it. A
+  vehicle is handed over as a kept one, but to someone near it only once they have seen it and stayed 5 s (their game
+  needs its copy first), and `vimp_vehicle_keep` does not count. A person keeps owner 0. Their network ids come from the
+  top of the range (60904 to 64999).
 - Aiming at a kept car (after 0.3.9, X8, C12): a vehicle the server keeps (owner 0) is a copy in every game, which no shot
   or blast hurts, and it goes to who comes within 60 m. A player farther off, up to 150 m, who aims at it (the line from
   them through the point of their WEAPON node passes within 4 m of its last pose; the nearest one) is given it too

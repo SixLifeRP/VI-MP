@@ -218,8 +218,20 @@ impl ScriptEntities {
 
     pub(crate) fn add_vehicle(&mut self, row: EntityView) {
         if row.kind == ENTITY_VEHICLE {
-            self.rows.insert(row.net, row);
+            self.add(row);
         }
+    }
+
+    pub(crate) fn add(&mut self, row: EntityView) {
+        self.rows.insert(row.net, row);
+    }
+
+    /// A move of one no player's game runs, seen by the next line of the script: its generation, or None (it is someone's).
+    pub(crate) fn place(&mut self, net: u16, pos: Option<[f32; 3]>, heading: Option<f32>) -> Option<u64> {
+        let row = self.rows.get_mut(&net).filter(|e| e.owner == 0 && e.kind != ENTITY_PLAYER)?;
+        row.pos = pos.or(row.pos);
+        row.heading = heading.unwrap_or(row.heading);
+        Some(row.generation)
     }
 
     /// Make a queued write visible to the next script read, even in the same handler.

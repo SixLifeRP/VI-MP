@@ -2220,18 +2220,18 @@
       "side": "client",
       "origin": "wrapper",
       "params": [
-        {"name": "model", "type": "integer|string", "units": "64-bit model key", "desc": "GTA VI 64-bit model key (from GetEntityModel or '0x...' hex key), not a GTA V model name hash."},
+        {"name": "model", "type": "integer|string", "units": "64-bit model key", "desc": "GTA VI 64-bit model key (from GetEntityModel or '0x...' hex key) or the model's name, not a GTA V model name hash."},
         {"name": "x", "type": "number|vector3", "units": "meters", "desc": "World X coordinate or a vector3 position."},
         {"name": "y", "type": "number", "units": "meters", "optional": true, "desc": "World Y coordinate (or heading when arg 2 is a vector3)."},
         {"name": "z", "type": "number", "units": "meters", "optional": true, "desc": "World Z coordinate."},
-        {"name": "heading", "type": "number", "units": "degrees", "optional": true, "desc": "Spawn heading in degrees (default 0.0)."},
+        {"name": "heading", "type": "number", "units": "radians", "optional": true, "desc": "Spawn heading in radians, as GetEntityHeading gives it (default 0.0)."},
         {"name": "plate", "type": "string", "optional": true, "desc": "Initial plate text. The same rules apply as for SetVehicleNumberPlateText."}
       ],
       "returns": [
         {"name": "vehicle", "type": "integer", "desc": "Vehicle handle, or 0 for invalid plate text or a failed spawn."}
       ],
       "summary": "Spawns a GTA VI vehicle asynchronously and yields the script thread until ready.",
-      "notes": "Call from a thread that can yield. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.",
+      "notes": "Call from a thread that can yield. Calls from several threads are made at the same time. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.",
       "example": "CreateThread(function()\n    local pos = GetEntityCoords(PlayerPedId())\n    local veh = CreateVehicle(0x..., pos.x + 3.0, pos.y, pos.z, 0.0)\n    if veh ~= 0 then TaskWarpPedIntoVehicle(PlayerPedId(), veh, -1) end\nend)"
     },
     {
@@ -3052,6 +3052,68 @@
       "summary": "Marks an entity as a mission entity and deletes it cleanly.",
       "notes": "Wraps GTA VI's SET_ENTITY_AS_MISSION_ENTITY + pointer-taking DELETE_ENTITY so scripts can pass the handle by value.",
       "example": "DeleteVehicle(veh)"
+    },
+    {
+      "name": "CreateVehicle",
+      "category": "Entities",
+      "side": "server",
+      "origin": "wrapper",
+      "params": [
+        {"name": "model", "type": "integer|string", "units": "64-bit model key", "desc": "64-bit model key or the model's name; not GetHashKey's 32-bit hash."},
+        {"name": "x", "type": "number|vector3", "units": "meters", "desc": "World X coordinate or a vector3 position."},
+        {"name": "y", "type": "number", "units": "meters", "optional": true, "desc": "World Y coordinate (or heading after a vector3)."},
+        {"name": "z", "type": "number", "units": "meters", "optional": true, "desc": "World Z coordinate."},
+        {"name": "heading", "type": "number", "units": "radians", "optional": true, "desc": "Heading in radians (default 0.0)."}
+      ],
+      "returns": [
+        {"name": "netId", "type": "integer", "desc": "Network id of the new entity, or 0 when refused."},
+        {"name": "reason", "type": "string", "optional": true, "desc": "Why it was refused."}
+      ],
+      "summary": "Makes a vehicle for every player in range and returns its network id at once.",
+      "notes": "Does not wait and needs no thread. It belongs to no player until one comes near it or gets in, and goes when the resource stops unless someone sits in it.",
+      "example": "local car = CreateVehicle('0xAB8A9425D879B1C4', 215.0, -810.0, 30.7, 0.0)\nEntity(car).state.owner = 'garage'"
+    },
+    {
+      "name": "CreateVehicleServerSetter",
+      "category": "Entities",
+      "side": "server",
+      "origin": "wrapper",
+      "params": [
+        {"name": "model", "type": "integer|string", "units": "64-bit model key", "desc": "64-bit model key or the model's name; not GetHashKey's 32-bit hash."},
+        {"name": "type", "type": "string", "desc": "FiveM's vehicle type; not used, the model says it."},
+        {"name": "x", "type": "number|vector3", "units": "meters", "desc": "World X coordinate or a vector3 position."},
+        {"name": "y", "type": "number", "units": "meters", "optional": true, "desc": "World Y coordinate (or heading after a vector3)."},
+        {"name": "z", "type": "number", "units": "meters", "optional": true, "desc": "World Z coordinate."},
+        {"name": "heading", "type": "number", "units": "radians", "optional": true, "desc": "Heading in radians (default 0.0)."}
+      ],
+      "returns": [
+        {"name": "netId", "type": "integer", "desc": "Network id of the new entity, or 0 when refused."},
+        {"name": "reason", "type": "string", "optional": true, "desc": "Why it was refused."}
+      ],
+      "summary": "As CreateVehicle, with FiveM's other signature.",
+      "notes": "",
+      "example": "CreateVehicleServerSetter('0xAB8A9425D879B1C4', 'automobile', 215.0, -810.0, 30.7, 0.0)"
+    },
+    {
+      "name": "CreatePed",
+      "category": "Entities",
+      "side": "server",
+      "origin": "wrapper",
+      "params": [
+        {"name": "pedType", "type": "integer", "desc": "Not used, the model says it."},
+        {"name": "model", "type": "integer|string", "units": "64-bit model key", "desc": "64-bit model key or the model's name; not GetHashKey's 32-bit hash."},
+        {"name": "x", "type": "number|vector3", "units": "meters", "desc": "World X coordinate or a vector3 position."},
+        {"name": "y", "type": "number", "units": "meters", "optional": true, "desc": "World Y coordinate (or heading after a vector3)."},
+        {"name": "z", "type": "number", "units": "meters", "optional": true, "desc": "World Z coordinate."},
+        {"name": "heading", "type": "number", "units": "radians", "optional": true, "desc": "Heading in radians (default 0.0)."}
+      ],
+      "returns": [
+        {"name": "netId", "type": "integer", "desc": "Network id of the new entity, or 0 when refused."},
+        {"name": "reason", "type": "string", "optional": true, "desc": "Why it was refused."}
+      ],
+      "summary": "Makes a person who stands where they are put, for every player in range, and returns their network id at once.",
+      "notes": "No game runs them: they do nothing and nothing hurts them. SetEntityCoords and SetEntityHeading move them. They go when the resource stops.",
+      "example": "local clerk = CreatePed(4, 'player_story000_01', 25.7, -1347.3, 29.5, math.rad(270.0))"
     },
     {
       "name": "DeleteEntity",
@@ -6148,7 +6210,7 @@
         {"name": "entity", "type": "integer", "desc": "Server entity network ID (it may be reused afterwards)."},
         {"name": "owner", "type": "integer", "desc": "Player server ID whose game had the entity last; 0 when the server kept it."},
         {"name": "kind", "type": "integer", "desc": "Entity kind: 2 = vehicle, 3 = NPC ped."},
-        {"name": "reason", "type": "string", "desc": "Why it went: 'gone', 'deleted' (DeleteEntity), 'released', 'left', 'silent', 'expired' (vimp_vehicle_keep) or 'limit'."}
+        {"name": "reason", "type": "string", "desc": "Why it went: 'gone', 'deleted' (DeleteEntity), 'released', 'left', 'silent', 'expired' (vimp_vehicle_keep), 'limit' or 'stopped' (the resource that made it)."}
       ],
       "summary": "Fired when a synced vehicle or shared NPC is removed, before the server forgets it.",
       "notes": "Extends FiveM's entityRemoved by passing owner, kind and reason as 2nd to 4th arguments. GetEntityCoords, GetEntityModel and Entity(entity).state still read the entity inside the handler. Not fired for a player's own entity (see playerDropped).",

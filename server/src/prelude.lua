@@ -804,6 +804,22 @@ function GetEntityStateBagNameFromHandle(entity)
 	return 'entity:' .. net
 end
 
+-- The game's 64-bit key of a model: given as that key, as its text ('0xAB8A...', or unsigned decimal as map tools write
+-- it), or as the model's name ('prop_bench_01a'). 0: none of these.
+function GetModelKey(name) return host.model_key(tostring(name)) end
+local function model_key(model)
+	if type(model) == 'string' and not model:match('^%-?%d+$') and not model:match('^0[xX]%x+$') then
+		return model ~= '' and host.model_key(model) or 0
+	end
+	if type(model) == 'string' and model:match('^%d+$') then
+		-- Past what a Lua integer literal holds. Wraps to the same 64 bits.
+		local n = 0
+		for d in model:gmatch('%d') do n = n * 10 + math.tointeger(d) end
+		return n
+	end
+	return math.tointeger(tonumber(model)) or 0
+end
+
 -- ---- players (server) -------------------------------------------------------------------------
 -- On the server a player's ped is its id (the network id of its entity).
 if IS_SERVER then
@@ -897,11 +913,13 @@ if IS_SERVER then
 		n = tonumber(n)
 		return n and n == n and math.abs(n) < math.huge and n + 0.0 or nil
 	end
-	-- A vehicle is moved by the game that runs it: its owner's. Whoever sits in it moves with it.
+	-- A vehicle is moved by the game that runs it: its owner's. Whoever sits in it moves with it. One no game runs, and a
+	-- person a script made, the server moves itself.
 	local function car_owner(ent)
 		local net = math.tointeger(tonumber(ent) or 0)
-		if not net or GetEntityType(net) ~= 2 then return nil end
-		return net, NetworkGetEntityOwner(net)
+		if not net then return nil end
+		local owner = NetworkGetEntityOwner(net)
+		if GetEntityType(net) == 2 or owner < 0 then return net, owner end
 	end
 	-- x, y, z or a vector3, as SetEntityCoords takes them in a client script; its other arguments are not used. The
 	-- server's own check of how fast players move lets this one pass.
@@ -912,7 +930,7 @@ if IS_SERVER then
 		if math.max(math.abs(x), math.abs(y), math.abs(z)) > 20000.0 then return false, 'off the map' end
 		local car, owner = car_owner(ped)
 		if car then
-			if owner < 1 then return false, 'no player\'s game runs this vehicle now' end
+			if owner < 1 then return host.place_entity(car, { x, y, z }) end
 			local told, no = order(owner, '<BI2fff', 5, car, x, y, z)
 			if told then
 				for seat = -1, 14 do
@@ -931,7 +949,7 @@ if IS_SERVER then
 		if not heading then return false, 'not a heading' end
 		local car, owner = car_owner(ped)
 		if car then
-			if owner < 1 then return false, 'no player\'s game runs this vehicle now' end
+			if owner < 1 then return host.place_entity(car, nil, heading) end
 			return order(owner, '<BI2f', 6, car, heading)
 		end
 		return order(ped, '<Bf', 2, heading)
@@ -962,6 +980,42 @@ if IS_SERVER then
 		return order(ped, '<BI4', 8, weapon)
 	end
 	function RemoveAllPedWeapons(ped) return order(ped, '<BI4', 8, 0) end
+	-- Vehicles and people the server makes. Unlike in a client script nothing waits: the network id comes at once, may be
+	-- used on the next line (its state bag, SetEntityRoutingBucket, SetVehicleNumberPlateText...), and the game of every
+	-- player in range makes the entity. 0, and why, when it is refused. `model`: a 64-bit key or a name (GetModelKey); a
+	-- name the game does not have is known by the players' games only. `heading` in radians, as GetEntityHeading gives it.
+	-- They go when the resource stops, but not a vehicle someone sits in.
+	local refused_at
+	local function create(what, kind, model, x, y, z, heading)
+		if type(x) ~= 'number' and type(x) ~= 'string' and x ~= nil then x, y, z, heading = x.x, x.y, x.z, y end
+		local key = model_key(model)
+		x, y, z, heading = finite(x), finite(y), finite(z), finite(heading or 0.0)
+		local why, net
+		if key == 0 then why = 'no model'
+		elseif key >> 32 == 0 or key >> 31 == 0x1ffffffff then
+			why = ('%s is a 32-bit hash (GetHashKey); a model here is a 64-bit key or a name'):format(tostring(model))
+		elseif not (x and y and z and heading) then why = 'not a place'
+		elseif math.max(math.abs(x), math.abs(y), math.abs(z)) > 20000.0 then why = 'off the map'
+		else
+			net = host.create_entity(kind, key, x, y, z, heading % (2 * math.pi))
+			if net then return net end
+			why = 'as many as scripts may have are there already'
+		end
+		local now = GetGameTimer()
+		if not refused_at or now - refused_at >= 1000 then
+			refused_at = now
+			print(('%s refused: %s'):format(what, why))
+		end
+		return 0, why
+	end
+	-- FiveM's isNetwork and the arguments after it are not used: the server's entities are everyone's.
+	function CreateVehicle(model, x, y, z, heading) return create('CreateVehicle', 2, model, x, y, z, heading) end
+	-- `kind` ('automobile', 'bike'...) is not used: the model says it.
+	function CreateVehicleServerSetter(model, kind, x, y, z, heading)
+		return create('CreateVehicleServerSetter', 2, model, x, y, z, heading)
+	end
+	-- Someone who stands where they are put, whom nothing hurts. `pedType` is not used: the model says it.
+	function CreatePed(pedType, model, x, y, z, heading) return create('CreatePed', 3, model, x, y, z, heading) end
 	-- 0 to 100, on each piece of armour the player wears. The game has no armour without one.
 	function SetPedArmour(ped, amount)
 		amount = finite(amount)
@@ -1476,13 +1530,13 @@ if not IS_SERVER then
 	end
 
 	-- Entities FiveM makes in one call; GTA VI makes them over a few frames, so these wait (call them from a thread).
-	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one), not a GTA V name hash.
+	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one) or its name, not a GTA V name hash.
 	function CreateVehicle(model, x, y, z, heading, plate)
 		requireWaitThread() -- fail before allocating a ticket the caller cannot consume
 		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading, plate = x.x, x.y, x.z, y, z end
 		-- FiveM's isNetwork boolean in the same position is still ignored.
 		if type(plate) == 'boolean' then plate = nil end
-		local ticket = host.spawn_vehicle(tonumber(model) or 0, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, plate)
+		local ticket = host.spawn_vehicle(model_key(model), x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, plate)
 		if not ticket then return 0 end
 		-- While the plate is loading, keep the ticket so a resource stop can reclaim the car.
 		local consume = plate == nil
@@ -1519,25 +1573,12 @@ if not IS_SERVER then
 	-- Waits as CreateVehicle does; 0 if the game would not make it. With isNetwork
 	-- true the other players see it too, where it is and as it moves, until it is deleted or this player leaves (not
 	-- while it is attached to something); otherwise it is in this game only.
-	function GetModelKey(name) return host.model_key(tostring(name)) end
-	local function propKey(model)
-		if type(model) == 'string' and not model:match('^%-?%d+$') and not model:match('^0[xX]%x+$') then
-			return host.model_key(model)
-		end
-		if type(model) == 'string' and model:match('^%d+$') then
-			-- A key as map tools write it: unsigned decimal, past what a Lua integer literal holds. Wraps to the same 64 bits.
-			local n = 0
-			for d in model:gmatch('%d') do n = n * 10 + math.tointeger(d) end
-			return n
-		end
-		return math.tointeger(tonumber(model)) or 0
-	end
 	function CreateObjectNoOffset(model, x, y, z, isNetwork, netMissionEntity, dynamic)
 		if type(x) == 'table' or type(x) == 'vector3' then
 			x, y, z, isNetwork, netMissionEntity, dynamic = x.x, x.y, x.z, y, z, isNetwork
 		end
 		if not host.spawn_object then return 0 end
-		local ticket = host.spawn_object(propKey(model), x + 0.0, y + 0.0, z + 0.0, dynamic and true or false,
+		local ticket = host.spawn_object(model_key(model), x + 0.0, y + 0.0, z + 0.0, dynamic and true or false,
 			isNetwork == true or (tonumber(isNetwork) or 0) ~= 0)
 		if not ticket then return 0 end
 		while true do
@@ -1555,7 +1596,7 @@ if not IS_SERVER then
 		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
 		if not host.spawn_ped then return 0 end
 		Wait(0) -- outside a thread this is the error, before a ped is asked for that nobody would get
-		local ticket = host.spawn_ped(propKey(model), x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
+		local ticket = host.spawn_ped(model_key(model), x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
 		if not ticket then return 0 end
 		while true do
 			local r = host.spawn_result(ticket)

@@ -19,6 +19,7 @@ use crate::http;
 use crate::admin;
 use crate::deferral::{Card, Connect, Deferrals};
 use crate::entities::{self, EntityView};
+use crate::made::NewEntity;
 use crate::bridge::Bridge;
 use crate::colshapes::Colshapes;
 use crate::luaval;
@@ -180,6 +181,12 @@ pub enum Out {
     VehicleParts { net: u16, generation: u64, items: Vec<u32>, emptied: Vec<u32> },
     /// DeleteEntity: a vehicle (or a shared person) away for everyone, its owner too.
     DeleteEntity { net: u16, generation: u64 },
+    /// CreateVehicle or CreatePed, by `resource`. The script already has the id.
+    CreateEntity { resource: String, new: NewEntity },
+    /// SetEntityCoords or SetEntityHeading of one no player's game runs.
+    PlaceEntity { net: u16, generation: u64, pos: Option<[f32; 3]>, heading: Option<f32> },
+    /// A resource that made entities stopped: they go (`Core::script_stopped`).
+    Stopped { resource: String },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
     /// allowed by the access lists. main.rs runs it once the script that asked has returned: a
     /// resource may restart itself with ExecuteCommand, so its Lua state cannot be closed mid-call.
@@ -321,6 +328,10 @@ struct Host {
     cancel: Vec<bool>,
     was_canceled: bool,
     entities: entities::ScriptEntities,
+    /// Ids lent by the core, each with its generation, for what scripts make (made.rs).
+    script_ids: VecDeque<(u16, u64)>,
+    /// The resources that made some.
+    makers: HashSet<String>,
     colshapes: Colshapes,
     /// resource -> the time its Lua took (resmon), and when the second being counted began.
     usage: HashMap<String, Usage>,
@@ -611,6 +622,40 @@ pub fn joaat(s: &str) -> u32 {
     h = h.wrapping_add(h << 3);
     h ^= h >> 11;
     h.wrapping_add(h << 15)
+}
+
+/// The game's 64-bit key of a model's name, lowercased first as the game does: the first half of MurmurHash3 x64 128,
+/// seed 0. The same as `mapper::name64` in client/mapper.h.
+pub fn model_key(name: &str) -> u64 {
+    const C1: u64 = 0x87c3_7b91_1142_53d5;
+    const C2: u64 = 0x4cf5_ad43_2745_937f;
+    let mix1 = |k: u64| k.wrapping_mul(C1).rotate_left(31).wrapping_mul(C2);
+    let mix2 = |k: u64| k.wrapping_mul(C2).rotate_left(33).wrapping_mul(C1);
+    let load = |b: &[u8]| b.iter().rev().fold(0u64, |v, &x| v << 8 | u64::from(x));
+    let fmix = |mut k: u64| {
+        k = (k ^ k >> 33).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        k = (k ^ k >> 33).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        k ^ k >> 33
+    };
+    let name = name.to_ascii_lowercase();
+    let data = name.as_bytes();
+    let (mut h1, mut h2) = (0u64, 0u64);
+    let blocks = data.chunks_exact(16);
+    let tail = blocks.remainder();
+    for b in blocks {
+        h1 ^= mix1(load(&b[..8]));
+        h1 = h1.rotate_left(27).wrapping_add(h2).wrapping_mul(5).wrapping_add(0x52dc_e729);
+        h2 ^= mix2(load(&b[8..]));
+        h2 = h2.rotate_left(31).wrapping_add(h1).wrapping_mul(5).wrapping_add(0x3849_5ab5);
+    }
+    let (low, high) = tail.split_at(tail.len().min(8));
+    h2 ^= mix2(load(high));
+    h1 ^= mix1(load(low));
+    h1 ^= data.len() as u64;
+    h2 ^= data.len() as u64;
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    fmix(h1).wrapping_add(fmix(h2))
 }
 
 /// FiveM's console colours (^0-^9) out.
@@ -1275,7 +1320,36 @@ impl Runtime {
             Ok(names.into_iter().collect::<Vec<_>>())
         })?)?;
         t.set("joaat", lua.create_function(|_, s: String| Ok(joaat(&s) as i32 as i64))?)?;
+        t.set("model_key", lua.create_function(|_, s: String| Ok(model_key(&s) as i64))?)?;
         t.set("my_server_id", lua.create_function(|_, ()| Ok(0))?)?;
+        // The id of a new entity, or nil: every one there may be is taken.
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "create_entity",
+            lua.create_function(move |_, (kind, model, x, y, z, heading): (u8, i64, f32, f32, f32, f32)| {
+                if kind != vimp_proto::ENTITY_VEHICLE && kind != vimp_proto::ENTITY_PED {
+                    return Ok(None);
+                }
+                let mut h = h.lock().unwrap();
+                let Some((net, generation)) = h.script_ids.pop_front() else { return Ok(None) };
+                let new = NewEntity { net, generation, kind, model: model as u64, pos: [x, y, z], heading };
+                h.entities.add(new.view());  // there for the next line of the same handler
+                h.makers.insert(r.clone());
+                h.out.push(Out::CreateEntity { resource: r.clone(), new });
+                Ok(Some(net))
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "place_entity",
+            lua.create_function(move |_, (Net(net), pos, heading): (Net, Option<Vec<f32>>, Option<f32>)| {
+                let pos = pos.and_then(|p| <[f32; 3]>::try_from(p).ok());
+                let mut h = h.lock().unwrap();
+                let Some(generation) = h.entities.place(net, pos, heading) else { return Ok(false) };
+                h.out.push(Out::PlaceEntity { net, generation, pos, heading });
+                Ok(true)
+            })?,
+        )?;
         let h = host.clone();
         t.set(
             "entity_exists",
@@ -2048,6 +2122,9 @@ impl Runtime {
             h.console_listeners.remove(name);
             h.damage_handlers.remove(name);
             h.colshapes.resource_stopped(name);
+            if h.makers.remove(name) {
+                h.out.push(Out::Stopped { resource: name.to_string() });
+            }
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut h.command_aces).into_iter().partition(|(r, _, _)| r == name);
             h.command_aces = rest;
             for (_, p, o) in mine {
@@ -2658,7 +2735,22 @@ impl Runtime {
     }
 
     pub fn sync_entities(&mut self, rows: Vec<EntityView>) {
-        self.host.lock().unwrap().entities.replace(rows);
+        let mut h = self.host.lock().unwrap();
+        let h = &mut *h;
+        h.entities.replace(rows);
+        // Asked for and not yet taken by the core.
+        for o in &h.out {
+            if let Out::CreateEntity { new, .. } = o {
+                h.entities.add(new.view());
+            }
+        }
+    }
+
+    /// Ids for what scripts make (`Core::lend_script_ids`).
+    pub fn lend_ids(&mut self, ids: Vec<(u16, u64)>) {
+        if !ids.is_empty() {
+            self.host.lock().unwrap().script_ids.extend(ids);
+        }
     }
 
     /// A newly claimed vehicle can receive a plate in entityCreated, before the next tick.
@@ -3708,7 +3800,8 @@ mod tests {
                 RegisterCommand('go', function()
                     print('moved', SetEntityCoords(20, 1.5, -2, 30.0))
                     print('turned', SetEntityHeading(20, 2))
-                    print('kept', SetEntityCoords(21, 1.5, -2, 30.0))
+                    print('kept', SetEntityCoords(21, 1.5, -2, 30.0), GetEntityCoords(21).z)
+                    print('kept turned', SetEntityHeading(21, 2))
                     print('held', FreezeEntityPosition(20, true))
                 end, false)
             "#),
@@ -3735,9 +3828,72 @@ mod tests {
         let graced: Vec<u16> = out.iter().filter_map(|o| if let Out::AllowTeleport { id, .. } = o { Some(*id) } else { None }).collect();
         assert!(graced.contains(&7), "who drives it moves with it: {graced:?}");
         let said: Vec<&String> = out.iter().filter_map(|o| if let Out::Print(s) = o { Some(s) } else { None }).collect();
-        for want in ["moved true", "turned true", "kept false no player's game runs this vehicle now", "held false not a connected player"] {
+        for want in ["moved true", "turned true", "kept true 30.0", "kept turned true", "held false not a connected player"] {
             assert!(said.iter().any(|s| s.contains(want)), "{want}: {said:#?}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_model_name_gives_the_games_key() {
+        // The same as client/mapper_test.cpp.
+        assert_eq!(model_key("prop_barrier_windsock_01a"), 7_093_332_492_623_251_408);
+        assert_eq!(model_key("PROP_Barrier_Windsock_01A"), model_key("prop_barrier_windsock_01a"));
+        assert_ne!(model_key(""), model_key("a"));
+    }
+
+    #[test]
+    fn a_resource_makes_entities_on_the_server() {
+        let root = tmp("make-entities");
+        let resource = res(&root, "garage", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+            ("s.lua", r#"
+                local car = CreateVehicle('0xAB8A9425D879B1C4', 1.5, -2, 30.0, 7.0, true, true)
+                Entity(car).state.owner = 'Ana'
+                SetEntityRoutingBucket(car, 3)
+                SetVehicleNumberPlateText(car, 'VIMP 1')
+                print('car', car, DoesEntityExist(car), GetEntityType(car), GetEntityCoords(car).x,
+                    GetEntityModel(car) == 0xAB8A9425D879B1C4, NetworkGetEntityOwner(car), #GetAllVehicles())
+                local clerk = CreatePed(4, 'prop_barrier_windsock_01a', vector3(4.0, 5.0, 6.0), 0.5)
+                print('clerk', clerk, GetEntityType(clerk), GetEntityHeading(clerk), IsPedAPlayer(clerk),
+                    GetEntityModel(clerk) == GetModelKey('prop_barrier_windsock_01a'))
+                print('moved', SetEntityCoords(clerk, 7.0, 8.0, 9.0), GetEntityCoords(clerk).y)
+                print('hash', CreateVehicle(GetHashKey('adder'), 0, 0, 0, 0))
+                print('nowhere', CreateVehicleServerSetter('adder', 'automobile', 0, 0, 90000.0, 0))
+                print('none', CreateVehicle(nil, 0, 0, 0))
+                DeleteEntity(clerk)
+                print('left', DoesEntityExist(clerk))
+                CreateVehicle('adder', 0, 0, 0, 0)
+                print('full', CreateVehicle('adder', 0, 0, 0, 0))
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.lend_ids(vec![(64_999, 11), (64_998, 12), (64_997, 13)]);
+        rt.start(&resource).unwrap();
+        let out = rt.take_out();
+        let said: Vec<&String> = out.iter().filter_map(|o| if let Out::Print(s) = o { Some(s) } else { None }).collect();
+        for want in [
+            "car 64999 true 2 1.5 true -1 1", "clerk 64998 1 0.5 false true", "moved true 8.0", "hash 0", "is a 32-bit hash",
+            "nowhere 0 off the map", "none 0 no model", "left false", "full 0 as many as scripts may have",
+        ] {
+            assert!(said.iter().any(|s| s.contains(want)), "{want}: {said:#?}");
+        }
+        let made: Vec<_> = out.iter().filter_map(|o| if let Out::CreateEntity { resource, new } = o { Some((resource.as_str(), *new)) } else { None }).collect();
+        assert_eq!(made.len(), 3);
+        let car = NewEntity { net: 64_999, generation: 11, kind: 2, model: 0xAB8A_9425_D879_B1C4, pos: [1.5, -2.0, 30.0], heading: 7.0 - std::f32::consts::TAU };
+        assert!((made[0].1.heading - car.heading).abs() < 1e-5);
+        assert_eq!(made[0], ("garage", NewEntity { heading: made[0].1.heading, ..car }));
+        let at = |want: &dyn Fn(&Out) -> bool| out.iter().position(want).expect("asked for");
+        let created = at(&|o| matches!(o, Out::CreateEntity { new, .. } if new.net == 64_999));
+        assert!(created < at(&|o| matches!(o, Out::EntityBucket { net: 64_999, bucket: 3 })), "made first");
+        assert!(created < at(&|o| matches!(o, Out::VehiclePlate { net: 64_999, generation: 11, .. })));
+        assert!(out.iter().any(|o| matches!(o, Out::PlaceEntity { net: 64_998, generation: 12, pos: Some([7.0, 8.0, 9.0]), heading: None })));
+        assert!(out.iter().any(|o| matches!(o, Out::DeleteEntity { net: 64_998, generation: 12 })));
+        rt.stop("garage");
+        assert!(rt.take_out().contains(&Out::Stopped { resource: "garage".into() }));
+        rt.start(&resource).unwrap();
+        rt.stop("garage");
+        assert!(!rt.take_out().iter().any(|o| matches!(o, Out::Stopped { .. })), "no ids were left: it made none this time");
         let _ = std::fs::remove_dir_all(root);
     }
 

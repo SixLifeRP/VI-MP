@@ -100,15 +100,15 @@ function CreateAudioSubmix(name) end
 function CreateDui(url, width, height) end
 
 --- Spawns a GTA VI vehicle asynchronously and yields the script thread until ready.
---- Call from a thread that can yield. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.
+--- Call from a thread that can yield. Calls from several threads are made at the same time. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.
 ---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string): integer
 ---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
 ---@overload fun(model: VimpModelKey|string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
----@param model VimpModelKey|string #GTA VI 64-bit model key (from GetEntityModel or '0x...' hex key), not a GTA V model name hash.
+---@param model VimpModelKey|string #GTA VI 64-bit model key (from GetEntityModel or '0x...' hex key) or the model's name, not a GTA V model name hash.
 ---@param x number|VimpVector3 #World X coordinate or a vector3 position.
 ---@param y? number #World Y coordinate (or heading when arg 2 is a vector3).
 ---@param z? number #World Z coordinate.
----@param heading? number #Spawn heading in degrees (default 0.0).
+---@param heading? number #Spawn heading in radians, as GetEntityHeading gives it (default 0.0).
 ---@param plate? string #Initial plate text. The same rules apply as for SetVehicleNumberPlateText.
 ---@return integer #Vehicle handle, or 0 for invalid plate text or a failed spawn.
 function CreateVehicle(model, x, y, z, heading, plate) end

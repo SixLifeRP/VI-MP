@@ -55,6 +55,14 @@ namespace CitizenFX.Core.Native
         public static void RemoveWeaponFromPed(int ped, uint weaponHash) => Run("RemoveWeaponFromPed", ped, weaponHash);
         public static void RemoveAllPedWeapons(int ped, bool p1) => Run("RemoveAllPedWeapons", ped);
         public static void SetPedArmour(int ped, int amount) => Run("SetPedArmour", ped, amount);
+        // A model is a 64-bit key or a name here, so FiveM's uint overloads would only take what no game has.
+        public static int CreateVehicle(string model, float x, float y, float z, float heading, bool isNetwork = true, bool netMissionEntity = true) => Get<int>("CreateVehicle", model, x, y, z, heading);
+        public static int CreateVehicle(ulong model, float x, float y, float z, float heading, bool isNetwork = true, bool netMissionEntity = true) => Get<int>("CreateVehicle", unchecked((long)model), x, y, z, heading);
+        public static int CreateVehicleServerSetter(string model, string type, float x, float y, float z, float heading) => Get<int>("CreateVehicleServerSetter", model, type, x, y, z, heading);
+        public static int CreateVehicleServerSetter(ulong model, string type, float x, float y, float z, float heading) => Get<int>("CreateVehicleServerSetter", unchecked((long)model), type, x, y, z, heading);
+        public static int CreatePed(int pedType, string model, float x, float y, float z, float heading, bool isNetwork = true, bool bScriptHostPed = true) => Get<int>("CreatePed", pedType, model, x, y, z, heading);
+        public static int CreatePed(int pedType, ulong model, float x, float y, float z, float heading, bool isNetwork = true, bool bScriptHostPed = true) => Get<int>("CreatePed", pedType, unchecked((long)model), x, y, z, heading);
+        public static void DeleteEntity(int entity) => Run("DeleteEntity", entity);
         // Hashes are an int here, as in FiveM's API: a resource built against it looks for that signature.
         public static int GetEntityModel(int entity) => Get<int>("GetEntityModel", entity);
         public static ulong GetEntityModelKey(int entity) => Get<ulong>("GetEntityModel", entity);

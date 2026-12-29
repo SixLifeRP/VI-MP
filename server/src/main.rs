@@ -527,6 +527,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>,
         rt.set_db_strict(false);
         log("database: vimp_db_strict off: a resource's SQL may ATTACH other files, VACUUM, load extensions and read every resource's KVP (vimp_kvp)");
     }
+    rt.lend_ids(core.lend_script_ids());  // a script may create as it loads
     let mut s = Scripts { rt, mgr: Manager::new(root, Vec::new()) };
     s.mgr.publish_catalog(&mut s.rt);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
@@ -710,6 +711,15 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                         log(&format!("SetVehicleTuningParts: vehicle {net} no longer exists"));
                     }
                 }
+                Out::CreateEntity { resource, new } => {
+                    if !core.create_entity(&resource, &new) {
+                        log(&format!("[{resource}] entity {} was not made: its id is taken", new.net));
+                    }
+                }
+                Out::PlaceEntity { net, generation, pos, heading } => {
+                    core.place_entity(net, generation, pos, heading);
+                }
+                Out::Stopped { resource } => core.script_stopped(&resource),
                 Out::DeleteEntity { net, generation } => {
                     if !core.delete_entity(net, generation) {
                         log(&format!("DeleteEntity: entity {net} no longer exists"));
@@ -1619,6 +1629,7 @@ fn main() {
                     s.rt.set_player_ping(id, core.player_ping(id));
                 }
                 s.rt.sync_entities(core.entity_views());
+                s.rt.lend_ids(core.lend_script_ids());
                 s.rt.tick();
                 handle_out(s, &mut core);
                 core.set_script_commands(s.rt.command_names());

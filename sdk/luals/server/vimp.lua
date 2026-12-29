@@ -12,6 +12,43 @@ function CancelEvent() end
 ---@return string #Why not.
 function ClearPlayerWantedLevel(player) end
 
+--- Makes a person who stands where they are put, for every player in range, and returns their network id at once.
+--- No game runs them: they do nothing and nothing hurts them. SetEntityCoords and SetEntityHeading move them. They go when the resource stops.
+---@param pedType integer #Not used, the model says it.
+---@param model VimpModelKey|string #64-bit model key or the model's name; not GetHashKey's 32-bit hash.
+---@param x number|VimpVector3 #World X coordinate or a vector3 position.
+---@param y? number #World Y coordinate (or heading after a vector3).
+---@param z? number #World Z coordinate.
+---@param heading? number #Heading in radians (default 0.0).
+---@return integer #Network id of the new entity, or 0 when refused.
+---@return string #Why it was refused.
+function CreatePed(pedType, model, x, y, z, heading) end
+
+--- Makes a vehicle for every player in range and returns its network id at once.
+--- Does not wait and needs no thread. It belongs to no player until one comes near it or gets in, and goes when the resource stops unless someone sits in it.
+---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string): integer
+---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
+---@overload fun(model: VimpModelKey|string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
+---@param model VimpModelKey|string #64-bit model key or the model's name; not GetHashKey's 32-bit hash.
+---@param x number|VimpVector3 #World X coordinate or a vector3 position.
+---@param y? number #World Y coordinate (or heading after a vector3).
+---@param z? number #World Z coordinate.
+---@param heading? number #Heading in radians (default 0.0).
+---@return integer #Network id of the new entity, or 0 when refused.
+---@return string #Why it was refused.
+function CreateVehicle(model, x, y, z, heading) end
+
+--- As CreateVehicle, with FiveM's other signature.
+---@param model VimpModelKey|string #64-bit model key or the model's name; not GetHashKey's 32-bit hash.
+---@param type string #FiveM's vehicle type; not used, the model says it.
+---@param x number|VimpVector3 #World X coordinate or a vector3 position.
+---@param y? number #World Y coordinate (or heading after a vector3).
+---@param z? number #World Z coordinate.
+---@param heading? number #Heading in radians (default 0.0).
+---@return integer #Network id of the new entity, or 0 when refused.
+---@return string #Why it was refused.
+function CreateVehicleServerSetter(model, type, x, y, z, heading) end
+
 --- Deletes a vehicle for everyone, its owner's game included.
 --- A client from before this keeps the vehicle for its own player, and no one else sees it.
 ---@param entity integer #Vehicle network id.

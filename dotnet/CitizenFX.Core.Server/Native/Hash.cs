@@ -142,6 +142,10 @@ namespace CitizenFX.Core.Native
         REMOVE_WEAPON_FROM_PED = 138,
         REMOVE_ALL_PED_WEAPONS = 139,
         SET_PED_ARMOUR = 140,
+        CREATE_VEHICLE = 141,
+        CREATE_VEHICLE_SERVER_SETTER = 142,
+        CREATE_PED = 143,
+        DELETE_ENTITY = 144,
     }
 
     internal static class HashNames
@@ -289,6 +293,10 @@ namespace CitizenFX.Core.Native
             "RemoveWeaponFromPed",
             "RemoveAllPedWeapons",
             "SetPedArmour",
+            "CreateVehicle",
+            "CreateVehicleServerSetter",
+            "CreatePed",
+            "DeleteEntity",
         };
     }
 }
