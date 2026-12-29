@@ -49,7 +49,7 @@ impl Player {
             return;
         }
         for (&net, e) in entities {
-            if e.owner == id || self.sees.contains(&net) {
+            if e.owner == id || self.sees.contains(net) {
                 self.send_plate(net, e);
             }
         }
@@ -115,7 +115,7 @@ impl Core {
         }
         if let Some(seers) = self.seers.get(&net) {
             for id in seers {
-                if let Some(p) = self.players.get_mut(id).filter(|p| p.sees.contains(&net)) {
+                if let Some(p) = self.players.get_mut(id).filter(|p| p.sees.contains(net)) {
                     p.send_plate(net, e);
                 }
             }
@@ -233,7 +233,7 @@ mod tests {
         core.on_item(b, Item::Blob { kind: blob::KIND_HELLO_VEHICLES, more: false, data: vec![] });
         core.entities.get_mut(&car).unwrap().pose = Some((1, vimp_proto::Pose::default()));
         core.step(50);
-        assert!(core.players[&b].sees.contains(&car));
+        assert!(core.players[&b].sees.contains(car));
         core.set_player_routing_bucket(b, 5);
         assert!(core.set_vehicle_plate(car, "fixed"));
         assert!(collect(&mut core, b).is_empty());

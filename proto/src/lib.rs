@@ -660,6 +660,77 @@ pub fn snapshot_chunks(moved: &[Moved], max_entries: usize, max_bytes: usize) ->
     out
 }
 
+/// An entry of a `SNAPSHOT_QUANT`: it is the same for everyone it goes to, so the server makes it once a tick.
+#[derive(Debug, Clone, Copy)]
+pub struct QuantRow {
+    len: u8,
+    bytes: [u8; QUANT_ROW_MAX],
+}
+
+/// The fixed part, then the slope (4) and the spin (6).
+const QUANT_ROW_MAX: usize = QUANT_PREFIX + 10;
+
+impl QuantRow {
+    pub fn new(m: &Moved) -> QuantRow {
+        // The step is 360/65536 of whatever the sender counts in. Games send radians, 0 to 2 pi; a negative heading is
+        // radians too (nobody sends negative degrees), so it goes round by 2 pi: by 360 it came out facing elsewhere.
+        fn q_ang(h: f32) -> u16 {
+            let h = if h < 0.0 { h.rem_euclid(std::f32::consts::TAU) } else { h };
+            let d = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
+            ((d / 360.0) * 65536.0).round() as u32 as u16
+        }
+        // Hundredths of a radian, as games send them.
+        fn q_rot(v: f32) -> i16 {
+            if v.is_finite() { (v.clamp(-180.0, 180.0) * 100.0).round() as i16 } else { 0 }
+        }
+        fn q_vel(v: f32) -> i16 {
+            if v.is_finite() { (v.clamp(-327.67, 327.67) * 100.0).round() as i16 } else { 0 }
+        }
+        let p = &m.pose;
+        let mut row = QuantRow { len: 0, bytes: [0; QUANT_ROW_MAX] };
+        row.put(&m.net.to_le_bytes());
+        row.put(&m.t.to_le_bytes());
+        // Left out only when it would be sent as 0. (Up to 0.05, 3 degrees, was left out: a slope came as flat, and
+        // jumped on and off at that angle.)
+        let slope = p.rot.iter().any(|v| q_rot(*v) != 0);
+        let mut mask = Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
+        if slope {
+            mask |= Q_ROT;
+        }
+        if p.spin.is_some() {
+            mask |= Q_SPIN;
+        }
+        row.put(&[mask]);
+        for v in p.pos {
+            let mm = ((v * 1000.0).round() as i32).clamp(-8_388_607, 8_388_607);
+            row.put(&mm.to_le_bytes()[..3]);
+        }
+        row.put(&q_ang(p.heading).to_le_bytes());
+        for v in p.vel {
+            row.put(&q_vel(v).to_le_bytes());
+        }
+        row.put(&[p.flags]);
+        if slope {
+            row.put(&q_rot(p.rot[0]).to_le_bytes());
+            row.put(&q_rot(p.rot[1]).to_le_bytes());
+        }
+        for v in p.spin.iter().flatten() {
+            row.put(&spin_q(*v).to_le_bytes());
+        }
+        row
+    }
+
+    fn put(&mut self, b: &[u8]) {
+        let at = self.len as usize;
+        self.bytes[at..at + b.len()].copy_from_slice(b);
+        self.len += b.len() as u8;
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+}
+
 impl Pose {
     pub const SIZE: usize = 4 * 7 + 1 + 4 * 2;
 
@@ -1333,71 +1404,20 @@ impl Msg {
         ack: Option<(u32, u32)>,
         max_bytes: usize,
     ) -> Vec<Vec<u8>> {
-        fn put_i24(w: &mut Vec<u8>, v: i32) {
-            let c = v.clamp(-8_388_607, 8_388_607);
-            let b = c.to_le_bytes();
-            w.extend_from_slice(&b[..3]);
-        }
-        // The step is 360/65536 of whatever the sender counts in. Games send radians, 0 to 2 pi; a negative heading is
-        // radians too (nobody sends negative degrees), so it goes round by 2 pi: by 360 it came out facing elsewhere.
-        fn q_ang(h: f32) -> u16 {
-            let h = if h < 0.0 { h.rem_euclid(std::f32::consts::TAU) } else { h };
-            let d = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
-            ((d / 360.0) * 65536.0).round() as u32 as u16
-        }
-        // Hundredths of a radian, as games send them.
-        fn q_rot(v: f32) -> i16 {
-            if v.is_finite() {
-                (v.clamp(-180.0, 180.0) * 100.0).round() as i16
-            } else {
-                0
-            }
-        }
-        fn q_vel(v: f32) -> i16 {
-            if v.is_finite() {
-                (v.clamp(-327.67, 327.67) * 100.0).round() as i16
-            } else {
-                0
-            }
-        }
-        fn encode_entry(m: &Moved) -> Vec<u8> {
-            let p = &m.pose;
-            let mut mask = 0u8;
-            let mut body = Vec::with_capacity(28);
-            mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
-            for v in p.pos {
-                put_i24(&mut body, (v * 1000.0).round() as i32);
-            }
-            body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
-            for v in p.vel {
-                body.extend_from_slice(&q_vel(v).to_le_bytes());
-            }
-            body.push(p.flags);
-            // Left out only when it would be sent as 0. (Up to 0.05, 3 degrees, was left out: a slope came as flat, and
-            // jumped on and off at that angle.)
-            if p.rot.iter().any(|v| q_rot(*v) != 0) {
-                mask |= Q_ROT;
-                body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
-                body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
-            }
-            if let Some(s) = &p.spin {
-                mask |= Q_SPIN;
-                for &v in s {
-                    body.extend_from_slice(&spin_q(v).to_le_bytes());
-                }
-            }
-            let mut out = Vec::with_capacity(7 + body.len());
-            out.extend_from_slice(&m.net.to_le_bytes());
-            out.extend_from_slice(&m.t.to_le_bytes());
-            out.push(mask);
-            out.extend_from_slice(&body);
-            out
-        }
+        Self::quant_datagrams(tick, moved.iter().map(QuantRow::new), ack, max_bytes)
+    }
 
+    fn quant_datagrams(
+        tick: u32,
+        rows: impl ExactSizeIterator<Item = QuantRow>,
+        ack: Option<(u32, u32)>,
+        max_bytes: usize,
+    ) -> Vec<Vec<u8>> {
+        let mut rows = rows.peekable();
         let max_bytes = max_bytes.max(128);
         let mut out = Vec::new();
         let mut ack_rem = ack;
-        if moved.is_empty() {
+        if rows.len() == 0 {
             let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
             d.extend_from_slice(&tick.to_le_bytes());
             d.push(0); // count
@@ -1413,10 +1433,10 @@ impl Msg {
             out.push(d);
             return out;
         }
-        let mut idx = 0;
-        while idx < moved.len() {
+        while rows.len() > 0 {
             let a = ack_rem.take();
-            let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
+            let mut d = Vec::with_capacity(max_bytes.min(17 + rows.len() * QUANT_ROW_MAX));
+            d.extend_from_slice(&[MAGIC[0], MAGIC[1], SNAPSHOT_QUANT]);
             d.extend_from_slice(&tick.to_le_bytes());
             let count_at = d.len();
             d.push(0); // count placeholder
@@ -1430,15 +1450,10 @@ impl Msg {
                 d.extend_from_slice(&m.to_le_bytes());
             }
             let mut count = 0u8;
-            while idx < moved.len() && count < 255 {
-                let m = &moved[idx];
-                let entry = encode_entry(m);
-                if count > 0 && d.len() + entry.len() > max_bytes {
-                    break;
-                }
-                d.extend_from_slice(&entry);
+            while count < 255 {
+                let Some(row) = rows.next_if(|r| count == 0 || d.len() + r.bytes().len() <= max_bytes) else { break };
+                d.extend_from_slice(row.bytes());
                 count += 1;
-                idx += 1;
             }
             d[count_at] = count;
             out.push(d);
@@ -1448,9 +1463,9 @@ impl Msg {
 
     /// Keep the quantizer and MTU split identical. No packet depends on an earlier datagram.
     pub fn encode_snapshot_quant_for(
-        caps: u8, tick: u32, moved: &[Moved], ack: Option<(u32, u32)>, max_bytes: usize,
+        caps: u8, tick: u32, rows: impl ExactSizeIterator<Item = QuantRow>, ack: Option<(u32, u32)>, max_bytes: usize,
     ) -> Vec<Vec<u8>> {
-        let mut packets = Self::encode_snapshot_quant(tick, moved, ack, max_bytes);
+        let mut packets = Self::quant_datagrams(tick, rows, ack, max_bytes);
         if caps & blob::NET_PACKED != 0 {
             for packet in &mut packets {
                 if let Some(smaller) = pack_snapshot(packet) {
@@ -3553,7 +3568,7 @@ mod tests {
     fn packed_snapshot_matches_client_fixture() {
         let moved = [7, 8].map(|net| Moved { net, t: 42, pose: Pose::default() });
         let caps = blob::NET_QUANT | blob::NET_PACKED;
-        let packets = Msg::encode_snapshot_quant_for(caps, 8, &moved, None, 1200);
+        let packets = Msg::encode_snapshot_quant_for(caps, 8, moved.iter().map(QuantRow::new), None, 1200);
         let packet = &packets[0];
         assert_eq!(packet, &[b'V', b'M', 26, 8, 0, 0, 0, 2, 0, 0x45, 0, 0, 0, 7, 42, 29, 1, 0, 0, 0, 8]);
         for n in 0..packet.len() {
@@ -3602,8 +3617,8 @@ mod tests {
         for n in [0, 1, 64] {
             let ack = Some((7, 9));
             let raw = Msg::encode_snapshot_quant(4, &moved[..n], ack, 160);
-            assert_eq!(raw, Msg::encode_snapshot_quant_for(blob::NET_QUANT, 4, &moved[..n], ack, 160));
-            let packed = Msg::encode_snapshot_quant_for(caps, 4, &moved[..n], ack, 160);
+            assert_eq!(raw, Msg::encode_snapshot_quant_for(blob::NET_QUANT, 4, moved[..n].iter().map(QuantRow::new), ack, 160));
+            let packed = Msg::encode_snapshot_quant_for(caps, 4, moved[..n].iter().map(QuantRow::new), ack, 160);
             assert_eq!(raw.len(), packed.len());
             if n < 2 { assert_eq!(raw, packed); }
             for (a, b) in raw.iter().zip(&packed).rev() {

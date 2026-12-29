@@ -39,6 +39,7 @@ pub mod profiler;
 pub mod pvp;
 pub mod ratelimit;
 pub mod recorder;
+mod seen;
 pub mod spatial;
 pub mod resources;
 pub mod script;
@@ -390,14 +391,12 @@ impl Config {
 /// What `step` fills for one player at a time, kept between ticks so each tick starts with room.
 #[derive(Default)]
 struct TickScratch {
+    /// Places in `Streamer::seeable`, and in `Streamer::poses`.
     cand: Vec<u16>,
-    moved: Vec<Moved>,
+    moved: Vec<u32>,
     scope_in: Vec<u16>,
     scope_out: Vec<u16>,
     prio_cands: Vec<(u16, u8, f32, f32, bool)>,
-    /// The poses of the priority candidates, end to end; `prio_range`: where each entity's are.
-    prio_flat: Vec<Moved>,
-    prio_range: HashMap<u16, (usize, usize)>,
 }
 
 /// One connection's receive time on the server clock. Scripts can run between ticks, including
@@ -456,11 +455,9 @@ struct Player {
     tx: RelSend,
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
-    sees: HashSet<u16>,
+    sees: seen::Seen,
     /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
-    sees_spare: HashSet<u16>,
-    /// Distance rates: when the next pose of an entity is due to it (shared clock).
-    rate_next: HashMap<u16, u32>,
+    sees_spare: seen::Seen,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -1087,13 +1084,16 @@ pub struct Core {
     pub flood: ratelimit::Flood,
     /// Buffers the tick reuses: one for each thread it runs on.
     scratch: Vec<TickScratch>,
+    /// The buffers of `Streamer::poses` and `Streamer::rows`.
+    tick_poses: Vec<Moved>,
+    tick_rows: Vec<Option<vimp_proto::QuantRow>>,
     custom_range: Vec<u16>,
     /// Entities by place (rebuilt each tick that has enough of them); `grid_min`: how many entities make it worth it.
     grid: spatial::Grid,
     pub grid_min: usize,
     /// Inverse of `Player::sees`: the players that see each entity, as of the last tick (a player that stopped seeing
     /// one since may still be listed: check `sees`). Ascending.
-    seers: HashMap<u16, Vec<u16>>,
+    seers: BTreeMap<u16, Vec<u16>>,
     /// The relay of the VOICE datagrams given to `on_datagram` (the server gives them to its voice thread instead).
     voice: voice::Relay,
     voice_news: bool,
@@ -1240,10 +1240,12 @@ impl Core {
             limits: ratelimit::EventLimits::default(),
             flood: ratelimit::Flood::new(cfg_flood),
             scratch: Vec::new(),
+            tick_poses: Vec::new(),
+            tick_rows: Vec::new(),
             custom_range: Vec::new(),
             grid: spatial::Grid::default(),
             grid_min: spatial::GRID_MIN_ENTITIES,
-            seers: HashMap::new(),
+            seers: BTreeMap::new(),
             voice: voice::Relay::default(),
             voice_news: false,
             kicked: HashMap::new(),
@@ -1936,7 +1938,7 @@ impl Core {
 
     fn entity_state_visible(id: u16, player: &Player, net: u16, entity: &Entity) -> bool {
         // The scope set is rebuilt on ticks, but a resource can change buckets and write state immediately.
-        entity.owner == id || (entity.bucket == player.bucket && player.sees.contains(&net))
+        entity.owner == id || (entity.bucket == player.bucket && player.sees.contains(net))
     }
 
     /// Send a state snapshot for an entity that came into scope. The queued notification can outlive
@@ -2794,9 +2796,8 @@ impl Core {
                 move_grace_until: 0,
                 tx,
                 rx: RelRecv::default(),
-                sees: HashSet::new(),
-                sees_spare: HashSet::new(),
-                rate_next: HashMap::new(),
+                sees: seen::Seen::default(),
+                sees_spare: seen::Seen::default(),
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -2887,7 +2888,7 @@ impl Core {
         let Some(list) = self.seers.get(&net) else { return };
         for i in list {
             if let Some(p) = self.players.get_mut(i) {
-                if p.bucket == bucket && p.sees.contains(&net) {
+                if p.bucket == bucket && p.sees.contains(net) {
                     p.tx.push(item.clone());
                 }
             }
@@ -2954,26 +2955,11 @@ impl Core {
 
     /// The players that see `net` now, ascending (not its owner: it never sees its own).
     fn seers_of(&self, net: u16) -> Vec<u16> {
-        // The cached seers can still contain players who have changed buckets since the previous tick.
+        // These can still contain players who have changed buckets since the previous tick.
         let Some(bucket) = self.entity_bucket(net) else { return Vec::new() };
         self.seers.get(&net).map_or_else(Vec::new, |list| {
-            list.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.bucket == bucket && p.sees.contains(&net))).collect()
+            list.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.bucket == bucket && p.sees.contains(net))).collect()
         })
-    }
-
-    /// `seers` from the players' `sees`: once a tick, after they are built.
-    fn rebuild_seers(&mut self) {
-        for l in self.seers.values_mut() {
-            l.clear();
-        }
-        for (&id, p) in &self.players {
-            for &net in &p.sees {
-                self.seers.entry(net).or_default().push(id);
-            }
-        }
-        if self.tick % 256 == 0 {
-            self.seers.retain(|_, l| !l.is_empty());
-        }
     }
 
     fn on_item(&mut self, id: u16, it: Item) {
@@ -3294,8 +3280,7 @@ impl Core {
                         p.vehicles = true;
                         self.blob_to(id, blob::KIND_HELLO_VEHICLES, &[blob::VEHICLES_PARK | blob::VEHICLES_PUSH | blob::VEHICLES_RAM]);
                         // What it sees now, as it is (it learns of the others as they come into range).
-                        let mut seen: Vec<u16> = self.players[&id].sees.iter().copied().collect();
-                        seen.sort_unstable();
+                        let seen: Vec<u16> = self.players[&id].sees.ids().collect();
                         for net in seen {
                             self.vehicle_state_to(id, net);
                         }
@@ -3922,7 +3907,7 @@ impl Core {
         let target = self.entities.get(&npc).filter(|e| e.kind == ENTITY_PED).map(|e| (e.owner, e.pose.map(|(_, p)| p.pos)));
         let ok = self.cfg.npc_damage
             && target.is_some_and(|(owner, _)| owner != id && self.players.get(&owner).is_some_and(|p| p.npcs))
-            && self.players.get(&id).is_some_and(|p| p.sees.contains(&npc));
+            && self.players.get(&id).is_some_and(|p| p.sees.contains(npc));
         let claim = combat::HitClaim { damage, from: self.player_pos(id), to: target.and_then(|t| t.1) };
         let verdict = match self.players.get_mut(&id) {
             Some(p) if ok => combat::judge_hit(&claim, &mut p.hits, now),
@@ -3971,7 +3956,7 @@ impl Core {
         let to: Vec<u16> = self
             .players
             .iter()
-            .filter(|(&i, p)| p.damage_told && i != owner && (i == attacker || (p.bucket == bucket && p.sees.contains(&victim))))
+            .filter(|(&i, p)| p.damage_told && i != owner && (i == attacker || (p.bucket == bucket && p.sees.contains(victim))))
             .map(|(&i, _)| i)
             .collect();
         if to.is_empty() {
@@ -4253,11 +4238,11 @@ impl Core {
         }
         self.traffic.remove(net);
         self.crime.vehicle_gone(net);
+        self.seers.remove(&net);
         for p in self.players.values_mut() {
             vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
             p.prio.forget(net);
-            p.rate_next.remove(&net);
-            if p.sees.remove(&net) {
+            if p.sees.remove(net) {
                 p.tx.push(Item::Gone { net });
             }
         }
@@ -4423,8 +4408,8 @@ impl Core {
         for w in watchers {
             self.spectate(w, None);
         }
-        for p in self.players.values_mut() {
-            p.rate_next.remove(&id);
+        for l in self.seers.values_mut() {
+            l.retain(|&i| i != id);
         }
         if let Some(l) = self.record_stop(id) {
             self.log.push(l);
@@ -4507,7 +4492,7 @@ impl Core {
             if !p.vehicles || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
-            if stored.is_some_and(|e| e.owner != id && !p.sees.contains(&net)) {
+            if stored.is_some_and(|e| e.owner != id && !p.sees.contains(net)) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -4568,14 +4553,14 @@ impl Core {
         let epoch = e.epoch;
         let bucket = e.bucket;
         if let Some(p) = self.players.get_mut(&to) {
-            p.sees.remove(&net);
+            p.sees.remove(net);
         }
         self.log.push(format!("npc {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason)));
         let body = blob::owner(net, to, epoch, reason);
         let tell: Vec<u16> = self
             .players
             .iter()
-            .filter(|(&i, p)| p.npcs && (i == to || i == from || (p.bucket == bucket && p.sees.contains(&net))))
+            .filter(|(&i, p)| p.npcs && (i == to || i == from || (p.bucket == bucket && p.sees.contains(net))))
             .map(|(&i, _)| i)
             .collect();
         for i in tell {
@@ -4620,7 +4605,7 @@ impl Core {
         let epoch = e.epoch;
         let bucket = e.bucket;
         if let Some(p) = self.players.get_mut(&to) {
-            p.sees.remove(&net);
+            p.sees.remove(net);
             p.queue_vehicle_snapshots(net, e);
         }
         let line = format!("vehicle {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason));
@@ -4629,7 +4614,7 @@ impl Core {
         let tell: Vec<u16> = self
             .players
             .iter()
-            .filter(|(&i, p)| p.vehicles && (i == to || i == from || (p.bucket == bucket && p.sees.contains(&net))))
+            .filter(|(&i, p)| p.vehicles && (i == to || i == from || (p.bucket == bucket && p.sees.contains(net))))
             .map(|(&i, _)| i)
             .collect();
         for i in tell {
@@ -4665,7 +4650,7 @@ impl Core {
         let tell: Vec<u16> = self
             .players
             .iter()
-            .filter(|(&i, p)| p.vehicles && (i == owner || i == player || (p.bucket == bucket && p.sees.contains(&net))))
+            .filter(|(&i, p)| p.vehicles && (i == owner || i == player || (p.bucket == bucket && p.sees.contains(net))))
             .map(|(&i, _)| i)
             .collect();
         for i in tell {
@@ -4898,7 +4883,7 @@ impl Core {
         let now = self.now;
         let mut best: Option<(f32, u16)> = None;
         for (&net, e) in &self.entities {
-            if e.kind != ENTITY_VEHICLE || e.owner != 0 || e.bucket != p.bucket || e.seats.contains_key(&-1) || !p.sees.contains(&net) {
+            if e.kind != ENTITY_VEHICLE || e.owner != 0 || e.bucket != p.bucket || e.seats.contains_key(&-1) || !p.sees.contains(net) {
                 continue;
             }
             if e.last_hand_at.is_some_and(|t| now.saturating_sub(t) < PUSH_HOLD_MS) || e.skipped.contains(&id) {
@@ -5176,7 +5161,7 @@ impl Core {
                     continue;
                 }
                 // On reconnect wait for the copy's ENTITY, model and pose before promoting it.
-                if e.has_vehicle_snapshot() && !p.sees.contains(&net) {
+                if e.has_vehicle_snapshot() && !p.sees.contains(net) {
                     continue;
                 }
                 let Some(at) = self.player_pos(id) else { continue };
@@ -5334,6 +5319,35 @@ impl Core {
         }
 
         self.mark_flying();
+        let repeat = now >= self.repeat_at;
+        if repeat {
+            self.repeat_at = now + REPEAT_MS;
+        }
+        // What every player's part reads of every entity, side by side; and each pose, made ready once for all of them.
+        let (mut poses, mut rows) = (std::mem::take(&mut self.tick_poses), std::mem::take(&mut self.tick_rows));
+        poses.clear();
+        rows.clear();
+        let mut seeable: Vec<Seeable> = Vec::with_capacity(self.entities.len());
+        for (&net, e) in &self.entities {
+            let Some((_, pose)) = e.pose else { continue };
+            let from = poses.len();
+            poses.extend(e.fresh.iter().chain(&e.pose).map(|&(t, pose)| Moved { net, t, pose }));
+            let again = !e.fresh_since_tick && repeat && e.last_pose_at.is_none_or(|at| now.saturating_sub(at) >= REPEAT_MS);
+            let ready = e.fresh_since_tick || again;
+            rows.extend(poses[from..].iter().map(|m| ready.then(|| vimp_proto::QuantRow::new(m))));
+            seeable.push(Seeable {
+                net,
+                owner: e.owner,
+                bucket: e.bucket,
+                pos: pose.pos,
+                radius: e.culling_radius,
+                flying: e.flying,
+                moved: e.fresh_since_tick,
+                again,
+                poses: (from as u32, poses.len() as u32),
+                e,
+            });
+        }
         // Entities by place, for who is in range of whom (a world of few entities is scanned as it was).
         let grid_on = self.entities.len() >= self.grid_min;
         // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
@@ -5341,22 +5355,20 @@ impl Core {
         custom_range.clear();
         if grid_on {
             // Check custom radii separately so one far-visible entity does not widen every grid search.
-            self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| {
-                let (_, pose) = e.pose?;
-                if e.culling_radius.is_some() || e.flying {
-                    custom_range.push(net);
+            self.grid.rebuild(seeable.iter().enumerate().filter_map(|(at, s)| {
+                if s.radius.is_some() || s.flying {
+                    custom_range.push(at as u16);
                     return None;
                 }
-                Some((net, pose.pos))
+                Some((at as u16, s.pos))
             }));
         }
         let watched: Vec<Option<Pose>> = self.players.keys().map(|&id| self.watched_pose(id)).collect();
-        let repeat = now >= self.repeat_at;
-        if repeat {
-            self.repeat_at = now + REPEAT_MS;
-        }
         let tick = Streamer {
             entities: &self.entities,
+            seeable: &seeable,
+            poses: &poses,
+            rows: &rows,
             cfg: &self.cfg,
             grid: &self.grid,
             grid_on,
@@ -5386,9 +5398,21 @@ impl Core {
             self.out.extend(part.out);
             self.rate_sent += part.sent;
             self.rate_held += part.held;
+            for (id, net) in part.gone {
+                if let Some(l) = self.seers.get_mut(&net) {
+                    l.retain(|&i| i != id);
+                }
+            }
+            for (id, net) in part.came {
+                let l = self.seers.entry(net).or_default();
+                if let Err(at) = l.binary_search(&id) {
+                    l.insert(at, id);
+                }
+            }
         }
         self.custom_range = custom_range;
-        self.rebuild_seers();
+        self.tick_poses = poses;
+        self.tick_rows = rows;
         // Every player had this tick's poses: the next snapshot starts from the newest again.
         for e in self.entities.values_mut() {
             e.fresh.clear();
@@ -5399,6 +5423,10 @@ impl Core {
 
 /// An entity that does not move is said again this often at the most, whatever the tick (its pose may have been lost).
 const REPEAT_MS: u64 = 50;
+
+fn dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+}
 
 /// A datagram in its session's token, when it has one.
 fn with_token(token: u32, dgram: Vec<u8>) -> Vec<u8> {
@@ -5412,16 +5440,38 @@ fn with_token(token: u32, dgram: Vec<u8>) -> Vec<u8> {
 /// What every player's part of a tick reads (`Core::step`).
 struct Streamer<'a> {
     entities: &'a BTreeMap<u16, Entity>,
+    /// Every entity that is somewhere, by ascending id.
+    seeable: &'a [Seeable<'a>],
+    /// Their poses, and each as a compact snapshot has it (None: not made, few would be sent it).
+    poses: &'a [Moved],
+    rows: &'a [Option<vimp_proto::QuantRow>],
     cfg: &'a Config,
     grid: &'a spatial::Grid,
     grid_on: bool,
     traffic: &'a traffic::TrafficState,
-    /// Entities with their own radius can be outside the observer's grid search.
+    /// Entities with their own radius can be outside the observer's grid search (their places in `seeable`).
     custom_range: &'a [u16],
     tick: u32,
     now: u64,
     /// Entities that are not moving are said again at this tick.
     repeat: bool,
+}
+
+/// What a tick reads of an entity for every player near it.
+struct Seeable<'a> {
+    net: u16,
+    owner: u16,
+    bucket: i32,
+    pos: [f32; 3],
+    /// Its `Entity::culling_radius`.
+    radius: Option<f32>,
+    flying: bool,
+    /// It has poses that came since the last tick; else, whether it is said again at this one.
+    moved: bool,
+    again: bool,
+    /// Where its poses are in `Streamer::poses`, oldest first: those since the last tick, or the last it had.
+    poses: (u32, u32),
+    e: &'a Entity,
 }
 
 /// What some players' part of a tick leaves for the core.
@@ -5432,6 +5482,9 @@ struct Streamed {
     /// Poses that went on, and those the distance rates held back.
     sent: u64,
     held: u64,
+    /// (player, entity) that came into its range, and that left it, for `Core::seers`.
+    came: Vec<(u16, u16)>,
+    gone: Vec<(u16, u16)>,
 }
 
 impl Streamer<'_> {
@@ -5445,17 +5498,17 @@ impl Streamer<'_> {
 
     /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
     /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
-    /// (`entities::rate_interval_ms`), but every one of what it aims at. The least time between two poses of `e` for a
+    /// (`entities::rate_interval_ms`), but every one of what it aims at. The least time between two poses of `s` for a
     /// player `dist_sq` away.
-    fn rate_every(&self, e: &Entity, dist_sq: f32, aim: Option<[f32; 3]>, pose: &Pose) -> u32 {
+    fn rate_every(&self, s: &Seeable, dist_sq: f32, aim: Option<[f32; 3]>) -> u32 {
         let every = entities::rate_interval_ms(dist_sq);
         // Within 12 m of the point it aims at.
-        let aimed = |a: [f32; 3]| (0..3).map(|i| (a[i] - pose.pos[i]).powi(2)).sum::<f32>() <= 12.0 * 12.0;
+        let aimed = |a: [f32; 3]| (0..3).map(|i| (a[i] - s.pos[i]).powi(2)).sum::<f32>() <= 12.0 * 12.0;
         if every > 0 && aim.is_some_and(aimed) {
             return 0;
         }
         // Five a second is 38 m between two poses of a jet: 10 a second as far as it is seen.
-        if e.flying { every.min(100) } else { every }
+        if s.flying { every.min(100) } else { every }
     }
 
     /// Who player `id` sees now, and what it is sent: the entities that came into range or left it, a snapshot, the
@@ -5466,13 +5519,11 @@ impl Streamer<'_> {
         if p.plates == PlateSync::Waiting && p.tx.bulk_waiting() == 0 {
             p.hello_plates(id, self.entities);
         }
-        let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand } = sc;
+        let TickScratch { moved, scope_in, scope_out, prio_cands, cand } = sc;
         moved.clear();
         scope_in.clear();
         scope_out.clear();
         prio_cands.clear();
-        prio_flat.clear();
-        prio_range.clear();
         let mut sees = std::mem::take(&mut p.sees_spare);
         sees.clear();
         // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
@@ -5493,25 +5544,25 @@ impl Streamer<'_> {
                     cand.dedup();
                 }
             }
-            _ => cand.extend(self.entities.keys().copied()),
+            _ => cand.extend(0..self.seeable.len() as u16),
         }
         // What it aims at (its WEAPON node) comes in full, however far.
         let aim = self.entities.get(&id).and_then(|e| e.nodes.get(&NODE_WEAPON)).and_then(|(_, d)| sync::aim_point(d));
-        for &net in cand.iter() {
-            let Some(e) = self.entities.get(&net) else { continue };
-            let Some((t, pose)) = e.pose else { continue };
-            if e.owner == id {
+        let mut walked = 0;
+        for &at in cand.iter() {
+            let s = &self.seeable[at as usize];
+            if s.owner == id || s.bucket != my_bucket {
                 continue;
             }
-            if e.bucket != my_bucket {
-                continue;
-            }
+            let net = s.net;
+            let due = p.sees.walk_to(&mut walked, net);
+            let known = due.is_some();
             // A player with no pose yet sees everyone; then within range, with hysteresis.
             // How near it is to them, or to the player they watch.
-            let near = me.map(|me| me.dist2(&pose).min(watched.map_or(f32::INFINITY, |w| w.dist2(&pose))));
+            let near = me.map(|me| dist2(me.pos, s.pos).min(watched.map_or(f32::INFINITY, |w| dist2(w.pos, s.pos))));
             // A script's word for the entity, then for the observer; then how far an aircraft is seen.
-            let own = e.culling_radius.or_else(|| (e.flying && p.culling_radius.is_none()).then(|| self.cfg.aircraft_range.max(rin)));
-            let radius = if p.sees.contains(&net) {
+            let own = s.radius.or_else(|| (s.flying && p.culling_radius.is_none()).then(|| self.cfg.aircraft_range.max(rin)));
+            let radius = if known {
                 own.map_or(rout, |r| r + RANGE_HYSTERESIS)
             } else {
                 own.unwrap_or(rin)
@@ -5520,41 +5571,40 @@ impl Streamer<'_> {
             if !keep {
                 continue;
             }
-            sees.insert(net);
             let dist_sq = near.unwrap_or(0.0);
-            let known = p.sees.contains(&net);
-            if known && e.fresh_since_tick {
+            // When its next pose is due: as it was, unless some go now.
+            let mut due = due.flatten();
+            if known && s.moved {
                 // What it was already seeing moved: every pose since the last tick, oldest first (the receiver puts each
                 // in time order and ignores a repeat; an older client does the same), but for the distance rates.
-                let every = self.rate_every(e, dist_sq, aim, &pose);
-                if every == 0 && !p.rate_next.is_empty() {
-                    p.rate_next.remove(&net);
-                }
-                for &(t, pose) in e.fresh.iter().chain(&e.pose) {
-                    if every > 0 {
-                        let (go, next) = entities::rate_due(p.rate_next.get(&net).copied(), t, every);
-                        p.rate_next.insert(net, next);
-                        if !go {
+                let every = self.rate_every(s, dist_sq, aim);
+                if every == 0 {
+                    due = None;
+                    done.sent += u64::from(s.poses.1 - s.poses.0);
+                    moved.extend(s.poses.0..s.poses.1);
+                } else {
+                    for i in s.poses.0..s.poses.1 {
+                        let (go, next) = entities::rate_due(due, self.poses[i as usize].t, every);
+                        due = Some(next);
+                        if go {
+                            done.sent += 1;
+                            moved.push(i);
+                        } else {
                             done.held += 1;
-                            continue;
                         }
                     }
-                    done.sent += 1;
-                    moved.push(Moved { net, t, pose });
                 }
-            } else if !known || self.repeat && e.last_pose_at.is_none_or(|at| self.now.saturating_sub(at) >= REPEAT_MS) {
+            } else if !known || s.again {
                 // New to it, or not moving: which of these go now is the priority accumulator's call, below.
+                let (e, pose) = (s.e, &self.poses[s.poses.1 as usize - 1].pose);
                 let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
                 let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
                 prio_cands.push((net, e.kind, dist_sq, speed, parked));
-                let start = prio_flat.len();
-                for &(ft, fpose) in &e.fresh {
-                    prio_flat.push(Moved { net, t: ft, pose: fpose });
-                }
-                prio_flat.push(Moved { net, t, pose });
-                prio_range.insert(net, (start, prio_flat.len()));
             }
+            sees.push(net, due);
             if !known {
+                let (e, &Moved { t, pose, .. }) = (s.e, &self.poses[s.poses.1 as usize - 1]);
+                done.came.push((id, net));
                 if e.kind == ENTITY_PLAYER && net != id {
                     scope_in.push(net);
                 }
@@ -5592,12 +5642,10 @@ impl Streamer<'_> {
                 }
             }
         }
-        let mut gone: Vec<u16> = p.sees.difference(&sees).copied().collect();
-        gone.sort_unstable();
-        for net in gone {
+        for net in p.sees.not_in(&sees) {
+            done.gone.push((id, net));
             p.tx.push(Item::Gone { net });
             vehicle_snapshot::forget(&mut p.tuning, &mut p.deformation, net);
-            p.rate_next.remove(&net);
             p.prio.forget(net);
             if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
                 scope_out.push(net);
@@ -5615,8 +5663,9 @@ impl Streamer<'_> {
                 0
             };
             for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes) {
-                if let Some((a, b)) = prio_range.remove(&net) {
-                    moved.extend_from_slice(&prio_flat[a..b]);
+                if let Ok(at) = self.seeable.binary_search_by_key(&net, |s| s.net) {
+                    let (from, to) = self.seeable[at].poses;
+                    moved.extend(from..to);
                 }
             }
         }
@@ -5647,7 +5696,8 @@ impl Streamer<'_> {
             }
             p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
             let qseq = p.quant_seq;
-            out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, moved, ack_opt.take(), max_dgram));
+            let rows = moved.iter().map(|&i| self.rows[i as usize].unwrap_or_else(|| vimp_proto::QuantRow::new(&self.poses[i as usize])));
+            out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, rows, ack_opt.take(), max_dgram));
         } else {
             if moved.is_empty() {
                 if ack_opt.is_some() {
@@ -5656,7 +5706,8 @@ impl Streamer<'_> {
                 out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
             }
             let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
-            for chunk in vimp_proto::snapshot_chunks(moved, PER_PACKET, cap) {
+            let moved: Vec<Moved> = moved.iter().map(|&i| self.poses[i as usize]).collect();
+            for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, cap) {
                 if ack_opt.is_some() {
                     p.rx.clear_ack_due();
                 }

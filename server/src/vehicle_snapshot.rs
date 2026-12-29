@@ -17,7 +17,7 @@ impl Sync {
     // The entity and its ordinary nodes may have arrived before negotiation finished.
     pub(super) fn new(p: &Player, id: u16, entities: &BTreeMap<u16, Entity>, has: fn(&Entity) -> bool) -> Self {
         let pending = entities.iter().filter_map(|(&net, e)| {
-            (has(e) && e.bucket == p.bucket && (e.owner == id || p.sees.contains(&net))).then_some(net)
+            (has(e) && e.bucket == p.bucket && (e.owner == id || p.sees.contains(net))).then_some(net)
         }).collect();
         Self { writes: Bucket::new(BURST), pending }
     }
@@ -67,7 +67,7 @@ impl Player {
             let tuning = self.tuning.as_mut().is_some_and(|s| s.pending.remove(&net));
             let deformation = self.deformation.as_mut().is_some_and(|s| s.pending.remove(&net));
             let Some(e) = entities.get(&net) else { continue };
-            if self.bucket != e.bucket || (id != e.owner && !self.sees.contains(&net)) {
+            if self.bucket != e.bucket || (id != e.owner && !self.sees.contains(net)) {
                 continue;
             }
             if let Some(snapshot) = e.tuning.as_ref().filter(|_| tuning) {
