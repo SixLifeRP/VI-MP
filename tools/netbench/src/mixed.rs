@@ -727,7 +727,7 @@ pub fn run(opts: &Opts, mix: &Mix, seed: u64) -> Report {
             if let Some(id) = p.cl.id {
                 if !p.joined {
                     p.joined = true;
-                    p.cl.hello_net(blob::NET_BATCH | blob::NET_QUANT | blob::NET_PACKED | blob::NET_TOKEN);
+                    p.cl.hello_net(blob::NET_GAME & !blob::NET_PLAYER_BASELINE);
                     who.insert(id, (i, false));
                     if p.car {
                         p.cl.claim(CAR, ENTITY_VEHICLE);

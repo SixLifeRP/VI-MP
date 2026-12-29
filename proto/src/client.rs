@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::card::{CardIn, CardMsg};
 use crate::{blob, latent};
-use crate::{newer16, ClockSync, Item, Moved, Msg, Pose, RelRecv, RelSend, Timeline, VERSION};
+use crate::{newer16, ClockSync, Incoming, Item, Lane, Moved, Msg, Outgoing, Pose, Timeline, VERSION};
 
 /// An entity of someone else's, as this client knows it.
 #[derive(Debug, Default)]
@@ -48,8 +48,8 @@ pub struct Client {
     /// The card on its screen, and the answer to it.
     pub card: CardIn,
     pub clock: ClockSync,
-    tx: RelSend,
-    rx: RelRecv,
+    tx: Outgoing,
+    rx: Incoming,
     pub remotes: BTreeMap<u16, Remote>,
     /// My entities other than my player: my number for it -> its network id.
     pub mine: BTreeMap<u16, u16>,
@@ -88,7 +88,9 @@ pub struct Client {
     last_snap_tick: Option<u32>,
     latent_out: latent::Outbox,
     latent_in: latent::Inbox,
+    /// Pieces of the blob each lane is bringing.
     asm: blob::Asm,
+    sync_asm: blob::Asm,
     my_nodes: HashMap<(u16, u8), (u16, Vec<u8>)>,
     /// The version of each node as others sent it: what we say of an entity handed to us has to be newer.
     seen_versions: HashMap<(u16, u8), u16>,
@@ -121,8 +123,8 @@ impl Client {
             draws_cards: false,
             card: CardIn::default(),
             clock: ClockSync::default(),
-            tx: RelSend::default(),
-            rx: RelRecv::default(),
+            tx: Outgoing::default(),
+            rx: Incoming::default(),
             remotes: BTreeMap::new(),
             mine: BTreeMap::new(),
             events: Vec::new(),
@@ -147,6 +149,7 @@ impl Client {
             latent_out: latent::Outbox::default(),
             latent_in: latent::Inbox::default(),
             asm: blob::Asm::default(),
+            sync_asm: blob::Asm::default(),
             my_nodes: HashMap::new(),
             seen_versions: HashMap::new(),
             last_hello: None,
@@ -167,15 +170,15 @@ impl Client {
         new.key = self.key.take();
         new.discord_pass = self.discord_pass.take();
         new.max_dgram = self.max_dgram;
-        new.set_rto(self.tx.rto_mode, self.tx.fast_retransmit);
+        let (rto_mode, fast_retransmit) = self.tx.rto();
+        new.set_rto(rto_mode, fast_retransmit);
         new.old_token = if self.last_token != 0 { self.last_token } else { self.old_token };
         *self = new;
     }
 
     /// Configures N2 reliability options (Jacobson/Karels RTO + fast retransmit on ACK gap).
     pub fn set_rto(&mut self, rto_mode: bool, fast_retransmit: bool) {
-        self.tx.rto_mode = rto_mode;
-        self.tx.fast_retransmit = fast_retransmit;
+        self.tx.set_rto(rto_mode, fast_retransmit);
     }
 
     /// Announces network transport capabilities (`blob::NET_*`) after WELCOME.
@@ -295,24 +298,29 @@ impl Client {
             }
             Msg::Ack { upto, mask } => self.tx.on_ack_at(upto, mask, now),
             Msg::Rel { seq, item } => {
-                for it in self.rx.on_rel(seq, item) {
-                    self.on_item(it);
+                for (lane, it) in self.rx.on_rel(seq, item) {
+                    self.on_item(lane, it);
                 }
             }
             Msg::RelBatch { ack_upto, ack_mask, items } => {
                 self.tx.on_ack_at(ack_upto, ack_mask, now);
-                for (seq, item) in items {
-                    for it in self.rx.on_rel(seq, item) {
-                        self.on_item(it);
-                    }
+                for (lane, it) in self.rx.on_batch(items) {
+                    self.on_item(lane, it);
                 }
             }
+            Msg::RelLanes { acks, lane, after, items } => {
+                self.tx.on_acks(acks, now);
+                for (lane, it) in self.rx.on_lane(lane, after, items) {
+                    self.on_item(lane, it);
+                }
+            }
+            Msg::AckLanes(acks) => self.tx.on_acks(acks, now),
             m @ Msg::GlobalBlips { .. } => self.global_blip_packets.push(m),
             _ => {}
         }
     }
 
-    fn on_item(&mut self, it: Item) {
+    fn on_item(&mut self, lane: Lane, it: Item) {
         match it {
             Item::Entity { net, owner, kind, local } => {
                 if Some(owner) == self.id && local != 0 {
@@ -347,7 +355,8 @@ impl Client {
             }
             Item::Event { net, t, event, data } => self.events.push((net, t, event, data)),
             Item::Blob { kind, more, data } => {
-                if let Some((kind, body)) = self.asm.push(kind, more, &data) {
+                let asm = if lane == Lane::Sync { &mut self.sync_asm } else { &mut self.asm };
+                if let Some((kind, body)) = asm.push(kind, more, &data) {
                     match kind {
                         // A latent event: handed over as an ordinary one once it is whole.
                         blob::KIND_LATENT => {
@@ -365,6 +374,10 @@ impl Client {
                                     self.net_caps = flags & self.net_want;
                                     if (self.net_caps & blob::NET_TOKEN) != 0 && tok != 0 {
                                         self.session_token = tok;
+                                    }
+                                    if (self.net_caps & blob::NET_LANES) != 0 {
+                                        self.tx.split();
+                                        self.rx.split();
                                     }
                                 }
                             }
@@ -543,28 +556,20 @@ impl Client {
                 self.last_ping = Some(now);
                 self.pings += 1;
             }
-            for piece in self.latent_out.pump(now, self.tx.unacked()) {
+            for piece in self.latent_out.pump(now, self.tx.unacked_scripts()) {
                 self.send_blob(blob::KIND_LATENT, &piece);
             }
-            if (self.net_caps & blob::NET_BATCH) != 0 {
-                let (upto, mask) = self.rx.ack_pair();
-                let batches = self.tx.due_batches(now, 32, self.max_dgram, upto, mask);
-                if !batches.is_empty() {
-                    self.rx.clear_ack_due();
-                    for m in batches {
-                        self.emit(m.encode());
-                    }
-                }
-            } else {
-                for m in self.tx.due(now, 32) {
-                    self.emit(m.encode());
-                }
+            let batch = (self.net_caps & blob::NET_BATCH) != 0;
+            for m in self.tx.flush(now, 32, self.max_dgram, batch, &mut self.rx) {
+                self.emit(m.encode());
             }
         }
         if let Some(a) = self.rx.take_ack() {
             if let Msg::Ack { upto, mask } = a {
                 let st = if (self.net_caps & blob::NET_DELTA) != 0 { self.last_snap_tick.take() } else { None };
                 self.emit(Msg::ack_with_snap(upto, mask, st));
+            } else {
+                self.emit(a.encode());
             }
         } else if (self.net_caps & blob::NET_DELTA) != 0 {
             if let Some(st) = self.last_snap_tick.take() {
@@ -627,7 +632,7 @@ mod baseline_tests {
         assert_eq!(of(&c), [1]);
 
         c.rejoin();
-        assert!(c.tx.rto_mode && c.tx.fast_retransmit);
+        assert_eq!(c.tx.rto(), (true, true));
         c.send_blob(8, &[1, 2, 3]);
         assert_eq!(c.tick(1_000).len(), 1, "a HELLO");
         let late = [event(1, 9), event(2, 9), Msg::Ack { upto: 40, mask: 0 }.encode()].map(|b| Msg::wrap_token(0xAB, &b));

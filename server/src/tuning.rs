@@ -190,7 +190,7 @@ mod tests {
     fn a_server_script_asks_the_owner_there_is_until_it_reports_the_parts() {
         let (mut core, a, b, net) = setup();
         let asks = |core: &mut Core, id: u16| {
-            core.players.get_mut(&id).unwrap().tx.due(core.now, 64).into_iter().filter_map(|m| match m {
+            core.players.get_mut(&id).unwrap().tx.flush(core.now, 64, 1200, false, &mut vimp_proto::Incoming::default()).into_iter().filter_map(|m| match m {
                 Msg::Rel { item: Item::Blob { kind: blob::KIND_TUNING_ASK, data, .. }, .. } => Some(data),
                 _ => None,
             }).collect::<Vec<_>>()
@@ -230,7 +230,7 @@ mod tests {
         hello(&mut core, b);
         core.step(0);
         let viewer = core.players.get_mut(&b).unwrap();
-        viewer.tx.bulk_bps = 1;
+        viewer.tx.set_bulk_pace(1, 256);
         viewer.tx.push_bulk(blob::split(blob::KIND_FILE, &[1; 8000]));
         for revision in 1..=BURST as u32 + 1 {
             core.on_item(a, proposal(net, 0, revision, 7));

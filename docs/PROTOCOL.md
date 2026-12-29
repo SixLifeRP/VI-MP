@@ -46,6 +46,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   `vimp_bulk_kbps`, so entities, nodes and events queued meanwhile are numbered ahead of the rest of it. Blobs keep
   their order and their pieces stay together, as the receiver's assembler requires (it starts over on a change of kind).
   Only a HURT does not wait its turn: it goes ahead of every big blob that has not begun, after the HURTs before it.
+  A client and a server that both know `NET_LANES` have two such lanes ([below](#two-reliable-lanes-net_lanes)).
 
 ## Messages
 
@@ -328,7 +329,8 @@ blob, takes part; an older client or server ignores the blob and everything stay
   ours when we hit it, our game does the crash, and the others see the car thrown. An older server never sets bit 2.
 
 Blobs (`proto/src/blob.rs`) carry resource files, script events and other messages such as vehicle deformation.
-The lane is in order, so the receiver appends pieces until one has `more` 0. Strings inside a blob are a
+The pieces of a blob come in order on their lane, so the receiver appends them until one has `more` 0 (one blob being put
+together for each lane). Strings inside a blob are a
 u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 
 | Kind | Name | Body | Direction |
@@ -1014,6 +1016,40 @@ All extensions below are negotiated via capability blobs or added as new node/ev
 | 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
 | 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`, delta snapshots only), then `count × (u16 net, u32 t, u8 mask, quantized fields)` | `NET_QUANT` (bit 1) |
 | 26 | `SNAPSHOT_PACKED` | Full quantized snapshot with packet-local byte masks | `NET_QUANT` and `NET_PACKED` (bit 5) |
+| 28 | `REL_LANES` | `u8 flags`, the acks and `after` they say follow, `u32 first`, `u8 count`, `count × (u16 seq - first, u16 back, item)` | `NET_LANES` (bit 6) |
+| 29 | `ACK_LANES` | `u8 flags`, the acks they say follow | `NET_LANES` (bit 6) |
+
+#### Two reliable lanes (`NET_LANES`)
+
+On one lane everything waits for everything: a shot for a chat line that was lost before it, a player's jump for another
+player's clothes. With both sides' word for it (`HELLO_NET`, blob 41) each direction has two lanes, with their own numbers,
+acks and resends:
+
+- **Scripts**: events, state bags, files, chat, logs (`blob::is_script`). It is the lane there always was, its numbers go on,
+  and REL, REL_BATCH and ACK still speak of it. An item comes after all those before it and after every sync item that was
+  sent before it, so a script event about a new vehicle finds the vehicle.
+- **Sync**: everything else. It never waits for the scripts, and an item waits only for what it follows:
+  - a node or an event for the last one of the same entity. CONTROLS, WANTED, LOOK, GRIME, TYPING and FUEL only for the last
+    of their own kind on that entity: a lost stick position holds back no shot;
+  - HIT, HURT, NPC_HIT and NPC_HURT for the last one of the four;
+  - the rest (an entity made, gone or handed over, who sits where, what is carried or towed, every other blob) for
+    everything before it, and everything after waits for it.
+
+`flags`: 1 the items are of the sync lane, 2 the ack of the scripts follows, 4 that of the sync follows (after it), 8 the acks
+have masks, 16 `after` follows. An ack is `u32 upto`, and with flag 8 `u64 mask`: everything up to `upto` arrived, and bit i
+says that `upto + 2 + i` did. It counts what arrived, also what still waits to be handed over. `after` (`u32`): the items wait
+until the other lane has handed over everything up to this number. `back`: the item waits for the one this many before it
+on its lane; 0: for everything before it; 65535: for nothing.
+
+Every REL_LANES says the ack of the sync again, so one that was lost is made up for by the next.
+
+The sender decides what waits for what and the receiver does as it is told, so the rules can change on one side. They are
+written in `proto/src/lanes.rs` and `client/lanes.h`, and `testdata/lanes.txt` lists them: a test on each side compares every
+number with it. A new blob that only serves the scripts goes in that list; a new node or event needs nothing, unless it is
+about two entities.
+
+The second lane begins when a side has seen `NET_LANES` from the other: what it sent on the one lane stays there, and the
+first sync items say with `after` that they follow it. A peer without the bit keeps the one lane.
 
 **Late datagrams of the session before.** A client that joins again on the same address gets another token. Until it has
 been given one, the server ignores what comes from that address in a `TOKEN_WRAP`: it is late, of the session before. The
@@ -1050,7 +1086,7 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 
 | Kind | Name | Body | Direction |
 |---|---|---|---|
-| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA` (reserved: never answered), `NET_TOKEN`, `NET_PLAYER_BASELINE`, `NET_PACKED`), optional `u32 token` (server -> client) | both ways |
+| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA` (reserved: never answered), `NET_TOKEN`, `NET_PLAYER_BASELINE`, `NET_PACKED`, `NET_LANES`), optional `u32 token` (server -> client) | both ways |
 | 42 | `HELLO_OBJECTS` | client: optional `u8 flags` (`OBJECTS_TRUE_BROKEN` = 1: it reports an object as broken only when `HAS_OBJECT_BEEN_BROKEN` says so); server: `u8 flags`, empty in an older one | both ways (S4). A client that sends no flags (before this) read `GET_OBJECT_FRAGMENT_DAMAGE_HEALTH`, which is 0 for every object that does not break, and reported those as broken: the server sends it the broken objects as before but ignores its `OBJ_STATE`. `OBJECTS_MOVES` = 2, from the client and in the server's answer: `OBJ_MOVED` is known. `OBJECTS_DOORS` = 4, the same for `DOOR` |
 | 43 | `OBJ_STATE` | `u32 model`, `f32 x, y, z`, `u8 state` (`OBJ_BROKEN`, `OBJ_LOOTED`, `OBJ_FRAG`), `u8 frag_idx`, `u16 flags` | both ways (S4) |
 | 44 | `NPC_RELEASE` | `u16 net` | client -> server (`vimp_npc_handover`, S10) |

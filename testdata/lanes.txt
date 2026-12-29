@@ -1,0 +1,17 @@
+# Which reliable lane an item goes on, and what it waits for there (docs/PROTOCOL.md, "Two reliable lanes").
+# proto/src/lanes.rs and client/lanes.h each write this down; a test of each reads this file and compares every number.
+# One line a rule, with the numbers it is for. What is not listed:
+#   a blob: the sync lane, after everything and before everything
+#   a node or an event: the sync lane, on the chain of its entity
+
+# Blobs on the lane of the scripts: EVENT FILE START STOP STATE CONVAR CHAT LATENT SYNC_REPORT LOG PLAYERS FILE_REF
+# FILE_WANT FILE_KEY RESMON_ASK RESMON INTEGRITY STREAM_CHANGED DEVTOOLS_ASK DEVTOOLS FILE_KEY_SEALED FILE_SEALED DAMAGE
+blob script 2 3 4 5 6 7 8 15 19 26 31 33 34 35 36 37 54 57 58 59 62 63 85
+# HIT HURT NPC_HIT NPC_HURT: on one chain
+blob hits 17 18 28 29
+# Nodes of two entities, or of who sits where: VEHICLE CARRY TRAFFIC RIDE TOW HELD
+node all 4 12 16 28 30 33
+# Nodes on a chain of their own: CONTROLS WANTED LOOK GRIME TYPING FUEL
+node own 7 17 24 25 27 31
+# ENTER_VEHICLE LEAVE_VEHICLE
+event all 2 3

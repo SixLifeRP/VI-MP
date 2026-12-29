@@ -59,6 +59,10 @@ struct Opts {
     net_batch: bool,
     rto: bool,
     fast_retransmit: bool,
+    /// Two reliable lanes, one for the scripts (NET_LANES).
+    lanes: bool,
+    /// --script-events: how many events of 400 bytes a script of the server's sends each player a second.
+    script_events: u64,
     quant: bool,
     budget_kbps: u32,
     hermite: bool,
@@ -99,6 +103,8 @@ impl Default for Opts {
             net_batch: false,
             rto: false,
             fast_retransmit: false,
+            lanes: false,
+            script_events: 0,
             quant: false,
             budget_kbps: 0,
             hermite: false,
@@ -160,6 +166,7 @@ fn parse_args() -> Result<Opts, String> {
                 o.net_batch = true;
                 o.rto = true;
                 o.fast_retransmit = true;
+                o.lanes = true;
                 o.quant = true;
                 o.budget_kbps = 512;
                 o.session_token = true;
@@ -169,6 +176,8 @@ fn parse_args() -> Result<Opts, String> {
             "--net-batch" => o.net_batch = true,
             "--rto" => o.rto = true,
             "--fast-retransmit" => o.fast_retransmit = true,
+            "--one-lane" => o.lanes = false,
+            "--script-events" => o.script_events = v()?.parse().ok().filter(|n| *n <= 1000).ok_or("--script-events N, up to 1000")?,
             "--pose" => match v()?.as_str() {
                 "full" => {
                     o.quant = false;
@@ -509,6 +518,10 @@ impl Run {
             }
         }
         self.core.poll(now);
+        let events = self.opts.script_events;
+        if events > 0 && now > 0 && now * events / 1000 != (now - 1) * events / 1000 {
+            self.core.trigger_client(-1, "netbench:event", &[7; 400]);
+        }
         // The tick on the exact rate (128 Hz: 7 or 8 ms), as the server's loop does it in microseconds.
         let hz = self.opts.tick.max(1) as u64;
         if now == 0 || now * hz / 1000 != (now - 1) * hz / 1000 {
@@ -553,8 +566,14 @@ impl Run {
                 if self.opts.session_token {
                     net_flags |= blob::NET_TOKEN;
                 }
+                if self.opts.lanes {
+                    net_flags |= blob::NET_LANES;
+                }
                 if net_flags != 0 {
                     c.hello_net(net_flags);
+                }
+                if self.opts.script_events > 0 {
+                    c.send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
                 }
                 c.set_node(id, NODE_APPEARANCE, appearance(0xFBF1_DAE4_1545_B75D, i as u64));
                 for part in 0..3u8 {

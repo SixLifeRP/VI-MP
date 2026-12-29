@@ -65,7 +65,7 @@ use std::sync::Arc;
 use plates::PlateSync;
 use vimp_proto::{blob, latent, seal, session, sha256};
 use vimp_proto::{
-    newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
+    newer16, read_info_request, read_shot, read_vehicle, Incoming, Item, Lane, Moved, Msg, Outgoing, Pose, ServerInfo, DEFAULT_RANGE,
     DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
     NODE_HEALTH, NODE_PLATE, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VERSION,
 };
@@ -452,14 +452,15 @@ struct Player {
     move_sample: Option<([f32; 3], u64)>,
     /// Player poses are not reported as suspicious before this server time.
     move_grace_until: u64,
-    tx: RelSend,
-    rx: RelRecv,
+    tx: Outgoing,
+    rx: Incoming,
     /// The entities this player has been told about and still sees.
     sees: seen::Seen,
     /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
     sees_spare: seen::Seen,
-    /// Pieces of the blob this player is sending.
+    /// Pieces of the blob this player is sending, on each lane.
     asm: blob::Asm,
+    sync_asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
     latent: bool,
     latent_out: latent::Outbox,
@@ -868,7 +869,7 @@ impl FileIndex {
 const BULK_MIN_BYTES: usize = 2048;
 
 /// Queues a blob on a player's reliable lane: a big one at the bulk pace, a small one as it is.
-fn push_blob(tx: &mut RelSend, kind: u8, body: &[u8]) {
+fn push_blob(tx: &mut Outgoing, kind: u8, body: &[u8]) {
     let items = blob::split(kind, body);
     if body.len() >= BULK_MIN_BYTES {
         tx.push_bulk(items);
@@ -1727,7 +1728,7 @@ impl Core {
     }
 
     fn server_net_caps(&self) -> u8 {
-        blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN | blob::NET_PLAYER_BASELINE | blob::NET_PACKED
+        blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN | blob::NET_PLAYER_BASELINE | blob::NET_PACKED | blob::NET_LANES
     }
 
     /// The datagrams to send, for the caller to take.
@@ -2465,23 +2466,22 @@ impl Core {
                 self.rec_pose(id, net, t, pose);
             }
             (Msg::Rel { seq, item }, Some(id)) => {
-                let items = self.players.get_mut(&id).unwrap().rx.on_rel(seq, item);
-                for it in items {
-                    self.on_item(id, it);
-                }
+                let ready = self.players.get_mut(&id).unwrap().rx.on_rel(seq, item);
+                self.on_items(id, ready);
             }
             (Msg::RelBatch { ack_upto, ack_mask, items }, Some(id)) => {
-                self.players.get_mut(&id).unwrap().tx.on_ack_at(ack_upto, ack_mask, now);
-                let mut ready = Vec::new();
-                if let Some(p) = self.players.get_mut(&id) {
-                    for (seq, item) in items {
-                        ready.extend(p.rx.on_rel(seq, item));
-                    }
-                }
-                for it in ready {
-                    self.on_item(id, it);
-                }
+                let p = self.players.get_mut(&id).unwrap();
+                p.tx.on_ack_at(ack_upto, ack_mask, now);
+                let ready = p.rx.on_batch(items);
+                self.on_items(id, ready);
             }
+            (Msg::RelLanes { acks, lane, after, items }, Some(id)) => {
+                let p = self.players.get_mut(&id).unwrap();
+                p.tx.on_acks(acks, now);
+                let ready = p.rx.on_lane(lane, after, items);
+                self.on_items(id, ready);
+            }
+            (Msg::AckLanes(acks), Some(id)) => self.players.get_mut(&id).unwrap().tx.on_acks(acks, now),
             (Msg::Ack { upto, mask }, Some(id)) => {
                 let p = self.players.get_mut(&id).unwrap();
                 p.tx.on_ack_at(upto, mask, now);
@@ -2585,19 +2585,9 @@ impl Core {
                 }
                 continue;
             }
-            if (p.net_caps & blob::NET_BATCH) != 0 {
-                let (upto, mask) = p.rx.ack_pair();
-                let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
-                if !batches.is_empty() {
-                    p.rx.clear_ack_due();
-                    for m in batches {
-                        sends.push((p.addr, tok, m.encode()));
-                    }
-                }
-            } else {
-                for m in p.tx.due(now, 64) {
-                    sends.push((p.addr, tok, m.encode()));
-                }
+            let batch = (p.net_caps & blob::NET_BATCH) != 0;
+            for m in p.tx.flush(now, 64, max_dgram, batch, &mut p.rx) {
+                sends.push((p.addr, tok, m.encode()));
             }
             if Some(i) == from {
                 if let Some(a) = p.rx.take_ack() {
@@ -2768,11 +2758,9 @@ impl Core {
         // The name, as a node of the player's entity: whoever sees it gets it with the rest.
         nodes.insert(NODE_IDENTITY, (1, name.as_bytes().to_vec()));
         self.entities.insert(id, Entity::new(generation, id, ENTITY_PLAYER, nodes));
-        let mut tx = RelSend::default();
-        tx.rto_mode = true;
-        tx.fast_retransmit = true;
-        tx.bulk_bps = u64::from(self.cfg.bulk_kbps) * 125;
-        tx.bulk_window = self.cfg.bulk_window.max(8);
+        let mut tx = Outgoing::default();
+        tx.set_rto(true, true);
+        tx.set_bulk_pace(u64::from(self.cfg.bulk_kbps) * 125, self.cfg.bulk_window.max(8));
         // The player can leave before the runtime drains this batch. Queue the clock with the join.
         let last_seen = LastSeen::new(now);
         self.voice_news = true;
@@ -2795,10 +2783,11 @@ impl Core {
                 move_sample: None,
                 move_grace_until: 0,
                 tx,
-                rx: RelRecv::default(),
+                rx: Incoming::default(),
                 sees: seen::Seen::default(),
                 sees_spare: seen::Seen::default(),
                 asm: blob::Asm::default(),
+                sync_asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
                 latent_in: latent::Inbox::default(),
@@ -2962,7 +2951,19 @@ impl Core {
         })
     }
 
+    /// The items `id` sent that are now ready, in order.
+    fn on_items(&mut self, id: u16, ready: Vec<(Lane, Item)>) {
+        for (lane, it) in ready {
+            self.on_lane_item(id, lane, it);
+        }
+    }
+
     fn on_item(&mut self, id: u16, it: Item) {
+        self.on_lane_item(id, Lane::Sync, it);
+    }
+
+    /// `lane`: the pieces of a blob come on one, and those of another can come in between on the other.
+    fn on_lane_item(&mut self, id: u16, lane: Lane, it: Item) {
         // Put out by an earlier item of the same datagram.
         if !self.players.contains_key(&id) {
             return;
@@ -3149,7 +3150,8 @@ impl Core {
             }
             Item::Blob { kind, more, data } => {
                 let Some(p) = self.players.get_mut(&id) else { return };
-                let Some((kind, body)) = p.asm.push(kind, more, &data) else { return };
+                let asm = if lane == Lane::Sync { &mut p.sync_asm } else { &mut p.asm };
+                let Some((kind, body)) = asm.push(kind, more, &data) else { return };
                 match kind {
                     blob::KIND_HELLO_SCRIPTS if !p.scripts => {
                         p.scripts = true;
@@ -3341,6 +3343,10 @@ impl Core {
                             };
                             if let Some(p) = self.players.get_mut(&id) {
                                 p.net_caps = agreed;
+                                if (agreed & blob::NET_LANES) != 0 {
+                                    p.tx.split();
+                                    p.rx.split();
+                                }
                                 p.session_token = tok;
                                 self.voice_news = true;
                             }
@@ -5516,7 +5522,7 @@ impl Streamer<'_> {
     fn player(&self, id: u16, p: &mut Player, watched: Option<Pose>, sc: &mut TickScratch, done: &mut Streamed) {
         let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
         let my_bucket = p.bucket;
-        if p.plates == PlateSync::Waiting && p.tx.bulk_waiting() == 0 {
+        if p.plates == PlateSync::Waiting && !p.tx.sync_waits_for_bulk() {
             p.hello_plates(id, self.entities);
         }
         let TickScratch { moved, scope_in, scope_out, prio_cands, cand } = sc;
@@ -5676,7 +5682,7 @@ impl Streamer<'_> {
             done.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: false });
         }
         // The next pieces of its latent events, behind what is already waiting.
-        for piece in p.latent_out.pump(self.now, p.tx.unacked()) {
+        for piece in p.latent_out.pump(self.now, p.tx.unacked_scripts()) {
             for it in blob::split(blob::KIND_LATENT, &piece) {
                 p.tx.push(it);
             }
@@ -5687,46 +5693,27 @@ impl Streamer<'_> {
         let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
         let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
         let mut out: Vec<Vec<u8>> = Vec::new();
-        let mut ack_opt = (use_batch && p.rx.is_ack_due()).then(|| p.rx.ack_pair());
         if moved.is_empty() && !self.repeat {
             // An empty snapshot says the server is there: at the repeats is enough. An ack goes by itself, below.
         } else if use_quant {
-            if ack_opt.is_some() {
-                p.rx.clear_ack_due();
-            }
+            let ack = if use_batch { p.rx.take_snapshot_ack() } else { None };
             p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
             let qseq = p.quant_seq;
             let rows = moved.iter().map(|&i| self.rows[i as usize].unwrap_or_else(|| vimp_proto::QuantRow::new(&self.poses[i as usize])));
-            out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, rows, ack_opt.take(), max_dgram));
+            out.extend(Msg::encode_snapshot_quant_for(p.net_caps, qseq, rows, ack, max_dgram));
         } else {
+            let mut ack_opt = if use_batch { p.rx.take_snapshot_ack() } else { None };
             if moved.is_empty() {
-                if ack_opt.is_some() {
-                    p.rx.clear_ack_due();
-                }
                 out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
             }
             let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
             let moved: Vec<Moved> = moved.iter().map(|&i| self.poses[i as usize]).collect();
             for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, cap) {
-                if ack_opt.is_some() {
-                    p.rx.clear_ack_due();
-                }
                 out.push(Msg::snapshot_with_ack(self.tick, chunk, ack_opt.take()));
             }
         }
-        if use_batch {
-            let (upto, mask) = p.rx.ack_pair();
-            let batches = p.tx.due_batches(self.now, 64, max_dgram, upto, mask);
-            if !batches.is_empty() {
-                p.rx.clear_ack_due();
-                for m in batches {
-                    out.push(m.encode());
-                }
-            }
-        } else {
-            for m in p.tx.due(self.now, 64) {
-                out.push(m.encode());
-            }
+        for m in p.tx.flush(self.now, 64, max_dgram, use_batch, &mut p.rx) {
+            out.push(m.encode());
         }
         if let Some(a) = p.rx.take_ack() {
             out.push(a.encode());

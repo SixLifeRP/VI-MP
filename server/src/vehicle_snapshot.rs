@@ -58,7 +58,7 @@ impl Player {
     pub(super) fn send_vehicle_snapshots(&mut self, id: u16, entities: &BTreeMap<u16, Entity>) {
         // GONE can overtake a bulk blob. Queue a whole snapshot on the ordinary
         // lane after OWNER. Rotate through the union so neither stream starves.
-        while self.tx.bulk_waiting() == 0 && self.tx.unacked() < 32 {
+        while !self.tx.sync_waits_for_bulk() && self.tx.unacked_sync() < 32 {
             let cursor = self.vehicle_cursor;
             let next = [self.tuning.as_ref(), self.deformation.as_ref()].into_iter().flatten()
                 .filter_map(|s| s.next(cursor)).min_by_key(|net| net.wrapping_sub(cursor));
@@ -78,7 +78,7 @@ impl Player {
             }
             if let Some(snapshot) = e.deformation.as_ref().filter(|_| deformation) {
                 // A large kit alone can fill the lane. Leave the geometry pending for the next turn.
-                if self.tx.unacked() >= 32 {
+                if self.tx.unacked_sync() >= 32 {
                     self.queue_deformation(net);
                     break;
                 }

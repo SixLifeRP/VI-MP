@@ -22,8 +22,8 @@ fn addr(node: usize) -> SocketAddr {
 /// What one bot really said, read from its own datagrams.
 #[derive(Default)]
 struct Said {
-    /// Reliable items by their number: one sent again is the same one.
-    items: BTreeMap<u32, Item>,
+    /// Reliable items by their lane (the sync one begins after the other) and number: one sent again is the same one.
+    items: BTreeMap<(bool, u32), Item>,
     /// By entity and time; two have the same time when the shared clock was set back between them.
     poses: BTreeMap<(u16, u32), Vec<Pose>>,
 }
@@ -33,9 +33,10 @@ impl Said {
         let inner = Msg::unwrap_token(datagram).map(|t| t.1);
         match Msg::decode(inner.as_deref().unwrap_or(datagram)) {
             Some(Msg::Rel { seq, item }) => {
-                self.items.insert(seq, item);
+                self.items.insert((false, seq), item);
             }
-            Some(Msg::RelBatch { items, .. }) => self.items.extend(items),
+            Some(Msg::RelBatch { items, .. }) => self.items.extend(items.into_iter().map(|(seq, item)| ((false, seq), item))),
+            Some(Msg::RelLanes { lane, items, .. }) => self.items.extend(items.into_iter().map(|i| ((lane == vimp_proto::Lane::Sync, i.seq), i.item))),
             Some(Msg::Move { net, t, pose, .. }) => {
                 self.poses.entry((net, t)).or_default().push(pose);
             }
@@ -124,7 +125,7 @@ impl Show {
             if self.cl[i].id.is_some() {
                 if self.as_games {
                     self.cl[i].set_rto(true, true);
-                    self.cl[i].hello_net(blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN | blob::NET_PLAYER_BASELINE);
+                    self.cl[i].hello_net(blob::NET_GAME & !blob::NET_PACKED);
                 }
                 return i;
             }

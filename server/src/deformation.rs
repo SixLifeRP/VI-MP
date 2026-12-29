@@ -154,7 +154,7 @@ mod tests {
         hello(&mut core, b);
         core.step(0);
         let observer = core.players.get_mut(&b).unwrap();
-        observer.tx.bulk_bps = 1;
+        observer.tx.set_bulk_pace(1, 256);
         observer.tx.push_bulk(blob::split(blob::KIND_FILE, &[1; 8000]));
         for revision in 1..=BURST as u32 + 1 {
             core.on_item(a, proposal(net, 0, revision));

@@ -27,7 +27,7 @@ fn main() {
     let (mut dgram, mut voice) = (Duration::ZERO, Duration::ZERO);
     let (mut out_n, mut out_b, mut in_n, mut voice_out) = (0u64, 0u64, 0u64, 0u64);
     // What a game asks for: compact poses, several messages in a datagram.
-    let caps = blob::NET_PLAYER_BASELINE | blob::NET_BATCH | blob::NET_QUANT | blob::NET_PACKED | blob::NET_TOKEN;
+    let caps = blob::NET_GAME;
     let mut asked = vec![false; n];
     let warm = 4000;
     let mut to_server: Vec<(usize, Vec<u8>)> = Vec::new();

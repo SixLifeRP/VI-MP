@@ -13,6 +13,7 @@ Follow these steps in order:
 1. **Wire format (`proto/src/lib.rs`, `proto/src/blob.rs`, `client/wire.h`):**
    - Prefer a new `NODE_*`, `EVENT_*`, or `KIND_*` blob (or optional trailing bits/fields) so 0.2.x/0.3.0 peers stay compatible.
    - Add a `KIND_HELLO_<FEATURE>` capability handshake if the server needs to send new messages or keep state for capable clients.
+   - Reliable lanes: a new blob is sync and waits for everything before it. If it only serves the scripts, or a node is about two entities, add it in `proto/src/lanes.rs` / `blob::is_script`, `client/lanes.h` and `testdata/lanes.txt` (docs/PROTOCOL.md, "Two reliable lanes").
    - Add Rust round-trip unit tests in `proto/src/lib.rs` or `proto/src/blob.rs`.
 2. **Server logic (`server/src/`):**
    - On by default with no on/off switch: the `KIND_HELLO_<FEATURE>` handshake protects old clients. Only a number that really tunes it (a range, a rate, a limit) becomes a `vimp_*` convar in `server/src/main.rs`; a setting that belongs to one resource goes in that resource's `config.lua` (AGENTS.md, Resource options).

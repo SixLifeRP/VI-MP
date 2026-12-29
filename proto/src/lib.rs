@@ -28,11 +28,14 @@ pub mod session;
 pub mod sha256;
 pub mod sim;
 pub mod streamfile;
+mod lanes;
+pub use lanes::{Acks, Incoming, Lane, LaneAck, LaneItem, Outgoing, WAITS_FOR_ALL, WAITS_FOR_NONE};
 mod timeline;
 pub use timeline::Timeline;
 
 use std::collections::{BTreeMap, VecDeque};
 
+use lanes::{Due, Order};
 use queue::SendQueue;
 
 pub const MAGIC: [u8; 2] = *b"VM";
@@ -113,6 +116,18 @@ pub const SNAPSHOT_QUANT: u8 = 24;
 /// Unreliable, server-controlled global player positions for the optional map blips feature.
 pub const GLOBAL_BLIPS: u8 = 25;
 pub const SNAPSHOT_PACKED: u8 = 26;
+/// Reliable items of one of the two lanes, and the acks of both (`NET_LANES`, see [`Outgoing`]). 27 is `card::CARD`.
+pub const REL_LANES: u8 = 28;
+/// The acks of the two lanes alone.
+pub const ACK_LANES: u8 = 29;
+// The flags of both: the items are of the sync lane, and which acks follow.
+pub const LANE_SYNC: u8 = 1 << 0;
+pub const LANE_ACK_SCRIPTS: u8 = 1 << 1;
+pub const LANE_ACK_SYNC: u8 = 1 << 2;
+/// The acks have their masks; without it nothing came past a gap.
+pub const LANE_MASKS: u8 = 1 << 3;
+/// The items wait for something on the other lane, and which follows the acks.
+pub const LANE_AFTER: u8 = 1 << 4;
 pub const GLOBAL_BLIPS_PER_PACKET: usize = 32;
 pub const GLOBAL_BLIPS_MAX_PLAYERS: usize = 255;
 
@@ -782,6 +797,10 @@ pub enum Msg {
     Rel { seq: u32, item: Item },
     /// Multiple reliable items in one datagram with a piggybacked ACK (`NET_BATCH`).
     RelBatch { ack_upto: u32, ack_mask: u32, items: Vec<(u32, Item)> },
+    /// Items of one lane (`NET_LANES`). They wait until everything up to `after` came on the other lane (0: nothing).
+    RelLanes { acks: Acks, lane: Lane, after: u32, items: Vec<LaneItem> },
+    /// The acks of both lanes.
+    AckLanes(Acks),
     /// Every reliable item up to `upto` arrived; bit i of `mask`: item `upto + 2 + i` arrived too.
     Ack { upto: u32, mask: u32 },
     /// Client to server: one Opus frame for the members of `channels` (and those listening to
@@ -854,6 +873,23 @@ impl W {
             self.0.extend_from_slice(&spin_q(v).to_le_bytes());
         }
     }
+    /// How a REL_LANES and an ACK_LANES begin: the byte of flags (`LANE_*`), and the acks and the `after` it says follow.
+    fn lanes(&mut self, acks: &Acks, sync: bool, after: u32) {
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        let masks = acks.have_masks();
+        let which = flag(acks.scripts.is_some(), LANE_ACK_SCRIPTS) | flag(acks.sync.is_some(), LANE_ACK_SYNC);
+        self.u8(flag(sync, LANE_SYNC) | which | flag(masks, LANE_MASKS) | flag(after != 0, LANE_AFTER));
+        for LaneAck { upto, mask } in [acks.scripts, acks.sync].into_iter().flatten() {
+            self.u32(upto);
+            if masks {
+                self.u64(mask);
+            }
+        }
+        if after != 0 {
+            self.u32(after);
+        }
+    }
+
     fn item(&mut self, it: &Item) {
         match it {
             Item::Entity { net, owner, kind, local } => {
@@ -1072,6 +1108,19 @@ impl<'a> R<'a> {
         }
         Some(s)
     }
+    /// The acks, whether the items are of the sync lane, and their `after`.
+    fn lanes(&mut self) -> Option<(Acks, bool, u32)> {
+        let flags = self.u8()?;
+        let mut of = |bit: u8| -> Option<Option<LaneAck>> {
+            if flags & bit == 0 {
+                return Some(None);
+            }
+            Some(Some(LaneAck { upto: self.u32()?, mask: if flags & LANE_MASKS != 0 { self.u64()? } else { 0 } }))
+        };
+        let acks = Acks { scripts: of(LANE_ACK_SCRIPTS)?, sync: of(LANE_ACK_SYNC)? };
+        Some((acks, flags & LANE_SYNC != 0, if flags & LANE_AFTER != 0 { self.u32()? } else { 0 }))
+    }
+
     fn item(&mut self) -> Option<Item> {
         Some(match self.u8()? {
             ITEM_ENTITY => Item::Entity { net: self.u16()?, owner: self.u16()?, kind: self.u8()?, local: self.u16()? },
@@ -1163,6 +1212,24 @@ impl Msg {
                     w.u32(*seq);
                     w.item(item);
                 }
+                w.0
+            }
+            Msg::RelLanes { acks, lane, after, items } => {
+                let mut w = W::new(REL_LANES);
+                w.lanes(acks, *lane == Lane::Sync, *after);
+                let first = items.first().map_or(0, |i| i.seq);
+                w.u32(first);
+                w.u8(items.len().min(255) as u8);
+                for LaneItem { seq, back, item } in items.iter().take(255) {
+                    w.u16(seq.wrapping_sub(first) as u16);
+                    w.u16(*back);
+                    w.item(item);
+                }
+                w.0
+            }
+            Msg::AckLanes(acks) => {
+                let mut w = W::new(ACK_LANES);
+                w.lanes(acks, false, 0);
                 w.0
             }
             Msg::Ack { upto, mask } => {
@@ -1281,6 +1348,16 @@ impl Msg {
                 }
                 Msg::RelBatch { ack_upto, ack_mask, items }
             }
+            REL_LANES => {
+                let (acks, sync, after) = r.lanes()?;
+                let (first, n) = (r.u32()?, r.u8()? as usize);
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(LaneItem { seq: first.wrapping_add(u32::from(r.u16()?)), back: r.u16()?, item: r.item()? });
+                }
+                Msg::RelLanes { acks, lane: if sync { Lane::Sync } else { Lane::Scripts }, after, items }
+            }
+            ACK_LANES => Msg::AckLanes(r.lanes()?.0),
             ACK => Msg::Ack { upto: r.u32()?, mask: r.u32()? },
             VOICE => {
                 let (seq, flags, range) = (r.u16()?, r.u8()?, r.f32()?);
@@ -2287,6 +2364,12 @@ pub struct RelSend {
     /// The last bulk piece sent said more follow: no other blob may start until the last does (they would be
     /// taken for the pieces of one).
     bulk_open: bool,
+    /// The kind of the blob whose last piece sent, bulk or not, said more follow.
+    blob_open: Option<u8>,
+    /// What each item waits for (a sync lane); None: for everything before it.
+    order: Option<Order>,
+    /// What the items sent from now on wait for on the other lane (0: nothing).
+    after: u32,
     bulk_in_flight: usize,
     bulk_credit: f64,
     bulk_at: u64,
@@ -2333,6 +2416,9 @@ const BLIND_ACKS: u32 = 4;
 #[derive(Debug)]
 struct Flight {
     item: Item,
+    /// What it waits for on its lane and on the other (see `lanes`).
+    back: u16,
+    after: u32,
     /// A piece of a bulk blob (counted against the window).
     bulk: bool,
     /// When it last went out.
@@ -2351,6 +2437,9 @@ impl Default for RelSend {
             unsent: SendQueue::default(),
             bulk: VecDeque::new(),
             bulk_open: false,
+            blob_open: None,
+            order: None,
+            after: 0,
             bulk_in_flight: 0,
             bulk_credit: 0.0,
             bulk_at: 0,
@@ -2466,8 +2555,8 @@ impl RelSend {
         self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64)
     }
 
-    /// Collects due `(seq, Item)` pairs (resends first, then items never sent), up to `max`.
-    fn collect_due(&mut self, now_ms: u64, max: usize) -> Vec<(u32, Item)> {
+    /// Collects the items due (resends first, then items never sent), up to `max`.
+    fn collect_due(&mut self, now_ms: u64, max: usize) -> Vec<Due> {
         self.last_now = self.last_now.max(now_ms);
         let mut out = Vec::new();
         if now_ms >= self.next_check {
@@ -2508,7 +2597,7 @@ impl RelSend {
                     }
                 }
                 next = next.min(now_ms + wait);
-                out.push((seq, f.item.clone()));
+                out.push(Due { seq, back: f.back, after: f.after, item: f.item.clone() });
             }
             self.next_check = if full { now_ms } else { next };
         }
@@ -2536,14 +2625,19 @@ impl RelSend {
     }
 
     /// An item going out for the first time: numbered, and in flight.
-    fn send_new(&mut self, item: Item, bulk: bool, now_ms: u64, out: &mut Vec<(u32, Item)>) {
+    fn send_new(&mut self, item: Item, bulk: bool, now_ms: u64, out: &mut Vec<Due>) {
         let seq = self.next;
         self.next = seq.wrapping_add(1);
+        if let Item::Blob { kind, more, .. } = item {
+            self.blob_open = more.then_some(kind);
+        }
+        let after = self.after;
+        let back = self.order.as_mut().map_or(WAITS_FOR_ALL, |o| o.back(seq, &item));
         self.loss_ema *= 0.95;
         self.sent_total += 1;
         self.next_check = self.next_check.min(now_ms + self.resend_after());
-        self.flight.insert(seq, Flight { item: item.clone(), bulk, sent: now_ms, first: now_ms, again: false, fast: None });
-        out.push((seq, item));
+        self.flight.insert(seq, Flight { item: item.clone(), back, after, bulk, sent: now_ms, first: now_ms, again: false, fast: None });
+        out.push(Due { seq, back, after, item });
     }
 
     /// The messages to send now: new items, and old ones not acked within `resend_after`.
@@ -2552,7 +2646,7 @@ impl RelSend {
         if !self.has_work(now_ms) {
             return Vec::new();
         }
-        self.collect_due(now_ms, max).into_iter().map(|(seq, item)| Msg::Rel { seq, item }).collect()
+        self.collect_due(now_ms, max).into_iter().map(|Due { seq, item, .. }| Msg::Rel { seq, item }).collect()
     }
 
     /// N1: Packs due reliable items into `Msg::RelBatch` datagrams up to `max_bytes` each, piggybacking
@@ -2570,7 +2664,7 @@ impl RelSend {
         let mut cur: Vec<(u32, Item)> = Vec::new();
         // header: VM (2) + type (1) + ack_upto (4) + ack_mask (4) + count (1) = 12 bytes
         let mut size = 12usize;
-        for (seq, item) in items {
+        for Due { seq, item, .. } in items {
             let need = 4 + item.wire_size();
             if !cur.is_empty() && (size + need > max_bytes || cur.len() >= 255) {
                 out.push(Msg::RelBatch { ack_upto, ack_mask, items: std::mem::take(&mut cur) });
@@ -2620,9 +2714,14 @@ impl RelSend {
 
     /// An ACK that came at `now`: the items it covers are done, and those sent only once measure the round trip.
     pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
+        self.on_ack_wide(upto, u64::from(mask), now);
+    }
+
+    /// `on_ack_at` with the wider mask of an ACK_LANES.
+    fn on_ack_wide(&mut self, upto: u32, mask: u64, now: u64) {
         self.last_now = self.last_now.max(now);
         let mut covered: Vec<u32> = self.flight.range(..=upto).map(|(&s, _)| s).collect();
-        covered.extend((0..32).filter(|i| mask & (1 << i) != 0).map(|i| upto.wrapping_add(2 + i)));
+        covered.extend((0..64).filter(|i| mask & (1 << i) != 0).map(|i| upto.wrapping_add(2 + i)));
         let highest_acked = if mask == 0 { upto } else { covered[covered.len() - 1] };
         // An item that went out more than once measures nothing: the ack does not say which of the times it answers. The
         // shortest of their waits, from the first, is as near as they get.
@@ -2685,53 +2784,114 @@ impl RelSend {
     }
 }
 
-/// The receiving half: hands items over once each, in order, and says what to ack.
+/// The receiving half: hands items over once each, in order (or as soon as what they wait for was: see `lanes`), and
+/// says what to ack.
 #[derive(Debug)]
 pub struct RelRecv {
     next: u32,
-    early: BTreeMap<u32, Item>,
+    /// What came past `next`, and `next` itself while it waits for the other lane.
+    early: BTreeMap<u32, Early>,
+    /// How many of them wait for one item, not for all before them.
+    loose: usize,
     ack_due: bool,
+}
+
+#[derive(Debug)]
+struct Early {
+    /// None: handed over already.
+    item: Option<Item>,
+    back: u16,
+    after: u32,
 }
 
 impl Default for RelRecv {
     fn default() -> Self {
-        RelRecv { next: 1, early: BTreeMap::new(), ack_due: false }
+        RelRecv { next: 1, early: BTreeMap::new(), loose: 0, ack_due: false }
     }
 }
 
 impl RelRecv {
     /// The items now ready, in order (none for a repeat, or one that comes before a gap).
     pub fn on_rel(&mut self, seq: u32, item: Item) -> Vec<Item> {
-        self.ack_due = true;
-        let ahead = seq.wrapping_sub(self.next);
-        if ahead >= 4096 {
-            return Vec::new(); // already delivered, or absurdly far ahead
-        }
-        if ahead > 0 {
-            self.early.insert(seq, item);
-            return Vec::new();
-        }
-        let mut out = vec![item];
-        self.next = self.next.wrapping_add(1);
-        while let Some(it) = self.early.remove(&self.next) {
-            out.push(it);
-            self.next = self.next.wrapping_add(1);
-        }
+        self.hold(LaneItem { seq, back: WAITS_FOR_ALL, item }, 0);
+        let mut out = Vec::new();
+        self.release(0, |item| out.push(item));
         out
     }
 
-    pub fn ack_pair(&self) -> (u32, u32) {
-        let upto = self.next.wrapping_sub(1);
-        if self.early.is_empty() {
-            return (upto, 0);
+    /// Takes an item in, to be handed over by `release`.
+    fn hold(&mut self, LaneItem { seq, back, item }: LaneItem, after: u32) {
+        self.ack_due = true;
+        if seq.wrapping_sub(self.next) >= 4096 {
+            return; // already delivered, or absurdly far ahead
         }
-        let mut mask = 0u32;
-        for i in 0..32 {
-            if self.early.contains_key(&upto.wrapping_add(2 + i)) {
-                mask |= 1 << i;
+        if let std::collections::btree_map::Entry::Vacant(place) = self.early.entry(seq) {
+            place.insert(Early { item: Some(item), back, after });
+            self.loose += usize::from(back != WAITS_FOR_ALL);
+        }
+    }
+
+    /// Everything up to here was handed over.
+    fn upto(&self) -> u32 {
+        self.next.wrapping_sub(1)
+    }
+
+    /// Hands over what waits for nothing any more, oldest first. `other`: how far the other lane is.
+    fn release(&mut self, other: u32, mut give: impl FnMut(Item)) {
+        let reached = |after: u32| after == 0 || other.wrapping_sub(after) as i32 >= 0;
+        while let Some(early) = self.early.get_mut(&self.next) {
+            if !reached(early.after) {
+                break;
+            }
+            if let Some(item) = early.item.take() {
+                self.loose -= usize::from(early.back != WAITS_FOR_ALL);
+                give(item);
+            }
+            self.early.remove(&self.next);
+            self.next = self.next.wrapping_add(1);
+        }
+        if self.loose == 0 {
+            return;
+        }
+        // Past the gap: each waits for one before it, so one look in order finds them all.
+        let mut ready: Vec<u32> = Vec::new();
+        for (&seq, early) in &self.early {
+            if early.item.is_none() || early.back == WAITS_FOR_ALL || !reached(early.after) {
+                continue;
+            }
+            let before = seq.wrapping_sub(u32::from(early.back));
+            let free = early.back == WAITS_FOR_NONE
+                || (before.wrapping_sub(self.next) as i32) < 0
+                || self.early.get(&before).is_some_and(|e| e.item.is_none())
+                || ready.binary_search(&before).is_ok();
+            if free {
+                ready.push(seq);
             }
         }
-        (upto, mask)
+        for seq in ready {
+            if let Some(item) = self.early.get_mut(&seq).and_then(|e| e.item.take()) {
+                self.loose -= 1;
+                give(item);
+            }
+        }
+    }
+
+    fn lane_ack(&self) -> LaneAck {
+        // What came and waits for the other lane came all the same: it need not be sent again.
+        let (mut upto, mut mask) = (self.upto(), 0);
+        for &seq in self.early.keys() {
+            match seq.wrapping_sub(upto) {
+                1 => upto = seq,
+                ahead @ 2..=65 => mask |= 1 << (ahead - 2),
+                _ => break,
+            }
+        }
+        LaneAck { upto, mask }
+    }
+
+    pub fn ack_pair(&self) -> (u32, u32) {
+        let LaneAck { upto, mask } = self.lane_ack();
+        (upto, mask as u32) // the first 32
     }
 
     pub fn ack(&self) -> Msg {

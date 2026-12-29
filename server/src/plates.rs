@@ -17,7 +17,7 @@ impl Player {
     pub(super) fn hello_plates(&mut self, id: u16, entities: &BTreeMap<u16, Entity>) {
         // NODEs can overtake a blob queued behind a bulk transfer. Wait to queue the answer and
         // snapshot together so a late HELLO_PLATES still precedes every plate on this lane.
-        if self.tx.bulk_waiting() != 0 {
+        if self.tx.sync_waits_for_bulk() {
             self.plates = PlateSync::Waiting;
             return;
         }
@@ -158,7 +158,7 @@ mod tests {
     }
 
     fn collect(core: &mut Core, id: u16) -> Vec<Item> {
-        core.players.get_mut(&id).unwrap().tx.due(core.now, 64).into_iter().filter_map(plate_message).collect()
+        core.players.get_mut(&id).unwrap().tx.flush(core.now, 64, 1200, false, &mut vimp_proto::Incoming::default()).into_iter().filter_map(plate_message).collect()
     }
 
     #[test]

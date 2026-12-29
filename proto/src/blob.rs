@@ -146,6 +146,43 @@ pub const NET_PLAYER_BASELINE: u8 = 1 << 4;
 /// Packet-local compression of full NET_QUANT snapshots.
 pub const NET_PACKED: u8 = 1 << 5;
 
+/// Two reliable lanes, one for the scripts (`is_script`), so nothing of the sync waits for them (`crate::Outgoing`).
+pub const NET_LANES: u8 = 1 << 6;
+
+/// What a game of today asks for (`g_netWant` in client/vimp.cpp): for the tests and the measures that stand for one.
+pub const NET_GAME: u8 = NET_BATCH | NET_QUANT | NET_TOKEN | NET_PLAYER_BASELINE | NET_PACKED | NET_LANES;
+
+/// Whether a blob is traffic of the scripts, or of the server's upkeep, and nothing of the sync has to wait for it. A new
+/// kind that changes what a copy does or shows is not. Only the side that sends asks: the two need not agree.
+pub fn is_script(kind: u8) -> bool {
+    matches!(
+        kind,
+        KIND_EVENT
+            | KIND_LATENT
+            | KIND_STATE
+            | KIND_CONVAR
+            | KIND_CHAT
+            | KIND_START
+            | KIND_STOP
+            | KIND_FILE
+            | KIND_FILE_REF
+            | KIND_FILE_WANT
+            | KIND_FILE_KEY
+            | KIND_FILE_KEY_SEALED
+            | KIND_FILE_SEALED
+            | KIND_STREAM_CHANGED
+            | KIND_DAMAGE
+            | KIND_PLAYERS
+            | KIND_LOG
+            | KIND_SYNC_REPORT
+            | KIND_INTEGRITY
+            | KIND_RESMON_ASK
+            | KIND_RESMON
+            | KIND_DEVTOOLS_ASK
+            | KIND_DEVTOOLS
+    )
+}
+
 /// Encodes a `KIND_HELLO_NET` body: `u8 flags`, plus optional `u32 token` when `token != 0`.
 pub fn hello_net(flags: u8, token: u32) -> Vec<u8> {
     let mut v = vec![flags];

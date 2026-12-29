@@ -20,6 +20,8 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
   --npc-hz HZ                               their poses a second (10; parked ones once a second)
   --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
+  --script-events N                         script events a second to each player, 400 bytes each (0)
+  --one-lane                                with --phase0: one reliable lane, as before there were two (docs/PROTOCOL.md)
   --no-grid                                 the server scans every entity for every player (no spatial grid)
   --pings 30,100,200                        another run: mixed lines, copies drawn as the game does (see Mixed pings)
 ```
@@ -162,6 +164,22 @@ downloads on the normal one:
 
 At 60 Hz a pose waits 8 ms on average, too little to see here, and the tick shares the work of sending it out between
 `vimp_threads_streamer` threads. At 20 Hz the wait shows, so the default went from 20 to 60 with this.
+
+## Two reliable lanes
+
+From a shot, a jump or a punch to its arrival in the other games, in ms, with one reliable lane (`--one-lane`) and with
+two (docs/PROTOCOL.md, "Two reliable lanes"). `--phase0 --tick 60 --churn --players 24 --secs 20`, mean of seeds 1 to 3;
+the lower half with `--script-events 20`. Kbit/s are per player.
+
+| Line | Scripts | p50, one → two | p99, one → two | up | down |
+|---|---|---|---|---|---|
+| normal | none | 169 → **148** | 388 → **316** | 46 → 48 | 221 → 222 |
+| bad | none | 456 → **306** | 814 → **694** | 48 → 51 | 313 → 330 |
+| normal | 20/s | 180 → **148** | 407 → **321** | 46 → 50 | 325 → 309 |
+| bad | 20/s | 464 → **306** | 847 → **728** | 48 → 55 | 501 → 511 |
+
+With two lanes the scripts no longer change the p50. Most of the gain is there without any script: an event no longer
+waits for a lost node of someone else. What is left at the p99 is the item itself being lost, and sent again.
 
 ## Mixed pings: is the pose rate or the line to blame? (2026-12-25, develop at 0.3.10-beta.2)
 

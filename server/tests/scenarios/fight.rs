@@ -341,7 +341,8 @@ impl Ring {
             self.f[i].greeted = true;
             self.voices.insert(id, Voice { by: i, melee: Vec::new(), hits: Vec::new(), gone: false });
             if self.f[i].game != Game::Plain {
-                let flags = blob::NET_BATCH | blob::NET_QUANT | blob::NET_PACKED | blob::NET_TOKEN | blob::NET_PLAYER_BASELINE;
+                // The one that counts its lives is the first with two lanes.
+                let flags = if self.f[i].game == Game::Lives { blob::NET_GAME } else { blob::NET_GAME & !blob::NET_LANES };
                 self.w.cl[i].hello_net(flags);
             }
             self.w.cl[i].send_blob(blob::KIND_HELLO_COMBAT, &[]);

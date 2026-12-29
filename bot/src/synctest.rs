@@ -1155,6 +1155,10 @@ impl Lane {
 
     /// Once in: says what its lane needs of the server besides poses and nodes.
     pub fn hello(&self, cl: &mut Client) {
+        // The reliable lanes of a game of today; poses stay whole, as these lanes compare them.
+        if cl.net_want == 0 {
+            cl.hello_net(blob::NET_BATCH | blob::NET_LANES);
+        }
         if self.kind.fights() {
             cl.send_blob(blob::KIND_HELLO_COMBAT, &[]);
         }
