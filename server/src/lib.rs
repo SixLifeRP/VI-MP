@@ -458,6 +458,8 @@ struct Player {
     sees: HashSet<u16>,
     /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
     sees_spare: HashSet<u16>,
+    /// Handed to someone else since the last tick: its game made copies of them, that `sees` does not have yet.
+    gave: Vec<u16>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -595,6 +597,11 @@ struct Player {
 }
 
 impl Player {
+    /// Its game has a copy of `net` to go on from: it was told of it, or had it until a moment ago.
+    fn has_copy(&self, net: u16) -> bool {
+        self.sees.contains(&net) || self.gave.contains(&net)
+    }
+
     fn sample_move(&mut self, now: u64, pos: [f32; 3], max_speed: f64) -> Option<(f64, [f32; 3], [f32; 3])> {
         if !pos.iter().all(|v| v.is_finite()) {
             return None;
@@ -2179,6 +2186,11 @@ impl Core {
         self.entities.get(&net).map(|e| self.view(net, e))
     }
 
+    /// What the server holds of entity `net`, as it is on the wire, for the tests that compare the games with it.
+    pub fn entity_held(&self, net: u16) -> Option<entities::Held<'_>> {
+        self.entities.get(&net).map(|e| entities::Held { kind: e.kind, owner: e.owner, pose: e.pose, nodes: &e.nodes })
+    }
+
     pub fn entity_views(&self) -> Vec<entities::EntityView> {
         self.entities.iter().map(|(&net, e)| self.view(net, e)).collect()
     }
@@ -2920,6 +2932,7 @@ impl Core {
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
                 sees_spare: HashSet::new(),
+                gave: Vec::new(),
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -3591,6 +3604,15 @@ impl Core {
                         }
                         self.blob_to(id, blob::KIND_HELLO_NPCS, &[max, flags]);
                         self.log.push(format!("npcs: {name} (id {id}) shares the people near it (up to {max})"));
+                        // Who has the people it sees now: one handed over while this was on its way was not told to it.
+                        let mut handed: Vec<u16> = self.players[&id].sees.iter().copied().collect();
+                        handed.retain(|net| self.entities.get(net).is_some_and(|e| e.kind == ENTITY_PED && e.epoch != 0));
+                        handed.sort_unstable();
+                        for net in handed {
+                            let e = &self.entities[&net];
+                            let body = blob::owner(net, e.owner, e.epoch, 0);
+                            self.blob_to(id, blob::KIND_OWNER, &body);
+                        }
                     }
                     blob::KIND_NPC_RELEASE if p.npcs && self.cfg.npc_handover => {
                         if let Some(net) = blob::read_npc_release(&body) {
@@ -4612,16 +4634,16 @@ impl Core {
     }
 
     /// The nearest player within OWNER_REACH of `pos` who takes vehicles and is in entity `net`'s routing bucket,
-    /// but those in `skip`.
+    /// but those in `skip` and those whose game does not have it yet: an owner is told nothing more of it.
     fn nearest_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
         let bucket = self.bucket_of(net);
-        let stored = self.entities.get(&net).filter(|e| e.has_vehicle_snapshot());
+        let owner = self.entities.get(&net).map(|e| e.owner);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
             if !p.vehicles || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
-            if stored.is_some_and(|e| e.owner != id && !p.sees.contains(&net)) {
+            if owner != Some(id) && !p.has_copy(net) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -4655,7 +4677,7 @@ impl Core {
         let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.npcs || p.bucket != bucket || skip.contains(&id) {
+            if !p.npcs || p.bucket != bucket || skip.contains(&id) || !p.has_copy(net) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -4683,6 +4705,9 @@ impl Core {
         let bucket = e.bucket;
         if let Some(p) = self.players.get_mut(&to) {
             p.sees.remove(&net);
+        }
+        if let Some(p) = self.players.get_mut(&from).filter(|_| from != to) {
+            p.gave.push(net);
         }
         self.log.push(format!("npc {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason)));
         let body = blob::owner(net, to, epoch, reason);
@@ -4736,6 +4761,10 @@ impl Core {
         if let Some(p) = self.players.get_mut(&to) {
             p.sees.remove(&net);
             p.queue_vehicle_snapshots(net, e);
+        }
+        // (An older game is not told of the hand-over: the vehicle is still its own there.)
+        if let Some(p) = self.players.get_mut(&from).filter(|p| from != to && p.vehicles) {
+            p.gave.push(net);
         }
         let line = format!("vehicle {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason));
         self.log.push(line);
@@ -5289,8 +5318,8 @@ impl Core {
                 if !able || id == e.owner || p.bucket != e.bucket || e.skipped.contains(&id) {
                     continue;
                 }
-                // On reconnect wait for the copy's ENTITY, model and pose before promoting it.
-                if e.has_vehicle_snapshot() && !p.sees.contains(&net) {
+                // Wait for the copy's ENTITY, model and pose before promoting it.
+                if !p.has_copy(net) {
                     continue;
                 }
                 let Some(at) = self.player_pos(id) else { continue };
@@ -5581,6 +5610,13 @@ impl Core {
                             }
                         }
                     }
+                }
+            }
+            // What it gave away out of its own range was never in `sees`: without a GONE its game keeps the copy, and who
+            // sat in it then, for when it comes back.
+            for net in std::mem::take(&mut p.gave) {
+                if !sees.contains(&net) && self.entities.get(&net).is_none_or(|e| e.owner != id) {
+                    p.tx.push(Item::Gone { net });
                 }
             }
             let mut gone: Vec<u16> = p.sees.difference(&sees).copied().collect();

@@ -274,7 +274,10 @@ blob, takes part; an older client or server ignores the blob and everything stay
   placed at the network pose before promoting the same handle; a newer OWNER, GONE, or a new session
   cancels the pending grant. This does not request or spawn a second vehicle. A new owner that
   sends no pose of it within 2 s loses
-  it to the next nearest, or to the server.
+  it to the next nearest, or to the server. Only a player whose game was told of the vehicle (its ENTITY) is
+  picked as the nearest: an owner is sent nothing more of what it owns. A last owner out of the vehicle's
+  range is sent GONE after the OWNER.
+- A new owner's NODEs go on from the versions the last owner's had: the server and every game drop one that is not newer.
 - Seats: SEAT_REQUEST (12, client): u16 vehicle, i8 seat, u8 1 take / 0 leave / 2 jack (take it from the
   player in it). SEAT (13, server): u16
   vehicle, i8 seat, u16 player (0: free), u8 result: 0 the seat's state (to everyone who takes part and
@@ -622,7 +625,9 @@ the nearest on foot within 120 m, at most the number in the answer (`vimp_npc_ma
 the 16 vehicles a player may claim). Each is an ENTITY_PED (kind 3) the client CLAIMs (its local numbers start at
 0x1000); it sends its APPEARANCE (model key, outfit 0), its MOVE (`vimp_npc_rate` a second, 10 by default, no epoch) and a HEALTH node
 when it dies, and GONE when its game removes it or it is left behind. The server passes them on as any entity: to
-whoever is in range, and away (GONE) when their owner leaves. The others make a copy with that model and drive it as
+whoever is in range, and away (GONE) when their owner leaves. With `vimp_npc_handover` on they are handed over instead, as
+vehicles are (OWNER, the versions of their NODEs), and a player whose HELLO_NPCS comes after it sees some is sent the OWNER of each
+that was handed over before. The others make a copy with that model and drive it as
 a player's copy (no name tag, no blip). Before the answer, or with no answer (`vimp_worldsync` off, an older server), a
 CLAIM of kind 3 is not taken, and the client's own people stay its own, if the server lets it have any
 (`vimp_npc_dense`), or are deleted.

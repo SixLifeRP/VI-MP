@@ -101,6 +101,15 @@ impl PriorityScheduler {
     }
 }
 
+/// An entity as the server holds it: its newest pose, and the newest version of each node.
+#[derive(Debug, Clone, Copy)]
+pub struct Held<'a> {
+    pub kind: u8,
+    pub owner: u16,
+    pub pose: Option<(u32, vimp_proto::Pose)>,
+    pub nodes: &'a BTreeMap<u8, (u16, Vec<u8>)>,
+}
+
 /// Snapshot of one networked entity for server Lua (`GetEntityCoords`, routing buckets...).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EntityView {

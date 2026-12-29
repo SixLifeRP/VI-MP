@@ -332,6 +332,9 @@ impl Client {
                 self.remotes.insert(net, remote);
             }
             Item::Gone { net } => {
+                // Told again when it comes back, and then only who sits there: who left it meanwhile is not.
+                self.owners.remove(&net);
+                self.seats.retain(|(n, _), _| *n != net);
                 self.remotes.remove(&net);
                 // One of mine: a script of the server's deleted it.
                 self.mine.retain(|_, n| *n != net);
@@ -385,6 +388,9 @@ impl Client {
             blob::KIND_OWNER => {
                 let Some((net, owner, epoch, _)) = blob::read_owner(body) else { return };
                 self.owners.insert(net, (owner, epoch));
+                if let Some(r) = self.remotes.get_mut(&net) {
+                    r.owner = owner;
+                }
                 if Some(owner) == self.id {
                     // Mine to drive now: the server stops sending its poses (it is no longer someone else's).
                     self.driving.insert(net, epoch);
