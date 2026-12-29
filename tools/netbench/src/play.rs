@@ -167,6 +167,12 @@ pub struct Stats {
     pub past_newest: u64,
     pub jumps: u64,
     pub event_ms: Vec<f32>,
+    /// The shared people and cars (--npcs, --traffic, --parked), apart from the players.
+    pub err_shared: Vec<f32>,
+    pub shared_frames: u64,
+    pub shared_jumps: u64,
+    /// From a CONTROLS change (--churn) to the frame that has it.
+    pub state_ms: Vec<f32>,
     pub up_bytes: Vec<u64>,
     pub down_bytes: Vec<u64>,
     pub up_dgrams: Vec<u64>,

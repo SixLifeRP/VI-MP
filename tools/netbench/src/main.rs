@@ -9,7 +9,7 @@
 //!
 //!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
 //!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]
-//!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]
+//!                 [--phase0] [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn] [--still PCT] [--joins N]
 //!   vimp-netbench --pings 30,100,200 [--play game|KEY=VALUE,...]... [--matrix] [--seeds N] (mixed.rs)
 
 mod mixed;
@@ -18,7 +18,7 @@ mod play;
 mod suite;
 use vimp_bot::{suite::Suite, synctest::Lane};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -75,6 +75,10 @@ struct Opts {
     npc_hz: u16,
     /// --churn: CONTROLS (10 Hz) and MOTION nodes that change as they do in play, for players and the shared.
     churn: bool,
+    /// --still: how much of the time (%) each player stands where it is, in stops of up to 20 s.
+    still: u64,
+    /// --joins: how many late joiners are timed, one after the other.
+    joins: usize,
     /// --no-grid: the server scans every entity for every player (the spatial grid off).
     no_grid: bool,
 }
@@ -113,6 +117,8 @@ impl Default for Opts {
             parked: 0,
             npc_hz: 10,
             churn: false,
+            still: 0,
+            joins: 1,
             no_grid: false,
         }
     }
@@ -192,6 +198,8 @@ fn parse_args() -> Result<Opts, String> {
             "--parked" => o.parked = v()?.parse().map_err(|_| "--parked N")?,
             "--npc-hz" => o.npc_hz = v()?.parse().map_err(|_| "--npc-hz HZ")?,
             "--churn" => o.churn = true,
+            "--still" => o.still = v()?.parse().ok().filter(|p| *p <= 95).ok_or("--still PCT (0..95)")?,
+            "--joins" => o.joins = v()?.parse().ok().filter(|n| (1..=50).contains(n)).ok_or("--joins N (1..50)")?,
             "--no-grid" => o.no_grid = true,
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unknown {k}")),
@@ -277,6 +285,16 @@ struct Player {
     /// The people and cars it shares, and when its next CONTROLS goes (ms).
     owned: Vec<Owned>,
     next_churn: f64,
+    /// The version of each other's CONTROLS it holds.
+    heard: BTreeMap<u16, u16>,
+}
+
+/// The CONTROLS last said of an entity: its version, as Client counts them, and when each of the last ones was said.
+#[derive(Default)]
+struct Said {
+    version: u16,
+    data: Vec<u8>,
+    at: VecDeque<(u16, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -331,6 +349,9 @@ struct Run {
     measuring: bool,
     /// Player id -> index in `pl`.
     by_id: BTreeMap<u16, usize>,
+    /// Shared entity -> its owner's index in `pl`, and its place in `owned`.
+    by_net: BTreeMap<u16, (usize, usize)>,
+    said: BTreeMap<u16, Said>,
 }
 
 impl Run {
@@ -347,7 +368,7 @@ impl Run {
         let cfg = Config {
             tick_hz: opts.tick,
             relay_instant: opts.instant,
-            max: opts.players.max(2) + 1,
+            max: opts.players.max(2) + opts.joins,
             net_budget_kbps: opts.budget_kbps,
             max_dgram_bytes: opts.max_dgram,
             // What --npcs, --traffic and --parked ask for, whatever the default limits.
@@ -359,7 +380,7 @@ impl Run {
         };
         let mut rng = Rng::new(opts.seed * 7919 + 1);
         let mut pl = Vec::new();
-        for i in 0..opts.players + 1 {
+        for i in 0..opts.players + opts.joins {
             let ang = rng.f() * std::f64::consts::TAU;
             let r = 5.0 + rng.f() * 60.0;
             let mut cl = Client::new(&format!("P{i}"));
@@ -381,6 +402,7 @@ impl Run {
                 views: BTreeMap::new(),
                 owned: Vec::new(),
                 next_churn: 0.0,
+                heard: BTreeMap::new(),
             });
         }
         // The shared: dealt out to the players in turn (never to the late joiner), all around the middle.
@@ -429,13 +451,30 @@ impl Run {
             server_us: 0,
             measuring: false,
             by_id: BTreeMap::new(),
+            by_net: BTreeMap::new(),
+            said: BTreeMap::new(),
         }
     }
 
     /// Where player `i` really is at bench time `t`: a quarter replay the recording (mostly on foot, standing and
     /// walking), a quarter run in a circle at 6 m/s, a quarter drive a figure of eight in town (up to ~33 m/s) and a
     /// quarter a wide one at highway speed (up to ~55 m/s).
+    /// With --still, each stands for that part of every 20 s, at its own moment.
     fn truth(&self, i: usize, t: u64) -> Pose {
+        if self.opts.still == 0 {
+            return self.moving(i, t);
+        }
+        let t = t + i as u64 * 3700;
+        let going = 200 * (100 - self.opts.still);
+        let (lap, at) = (t / 20_000, t % 20_000);
+        let mut p = self.moving(i, lap * going + at.min(going));
+        if at >= going {
+            p.vel = [0.0; 3];
+        }
+        p
+    }
+
+    fn moving(&self, i: usize, t: u64) -> Pose {
         let pl = &self.pl[i];
         let mut p = match motion(i) {
             Motion::Rec => {
@@ -606,6 +645,20 @@ impl Run {
         }
     }
 
+    /// Player `i` says the CONTROLS of `net`: when, for what the others see of it.
+    fn say_controls(&mut self, i: usize, net: u16, data: Vec<u8>) {
+        let s = self.said.entry(net).or_default();
+        if s.version == 0 || s.data != data {
+            s.version = s.version.wrapping_add(1).max(1);
+            s.data.clone_from(&data);
+            s.at.push_back((s.version, self.now));
+            if s.at.len() > 100 {
+                s.at.pop_front();
+            }
+        }
+        self.pl[i].cl.set_node(net, vimp_proto::NODE_CONTROLS, data);
+    }
+
     /// What player `i` sends for what it shares, and (with --churn) its own CONTROLS and MOTION changing as in play.
     fn shared_frame(&mut self, i: usize, l: u64) {
         let now = self.now;
@@ -620,14 +673,13 @@ impl Run {
         let t = now as f64 / 1000.0;
         if churn_tick {
             // A player: the stick wobbles at 10 Hz, its state changes now and then (walk, run, sprint, stand).
-            let c = &mut self.pl[i].cl;
             let ph = t + i as f64;
-            c.set_node(id, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 1.7).sin() as f32, (0.6 + 0.4 * (ph * 0.9).sin()) as f32, 0.0, 0.0));
+            self.say_controls(i, id, vimp_proto::controls((ph * 1.7).sin() as f32, (0.6 + 0.4 * (ph * 0.9).sin()) as f32, 0.0, 0.0));
             let state = match motion(i) {
                 Motion::Car | Motion::Fast => vimp_proto::MOTION_VEHICLE,
                 _ => [vimp_proto::MOTION_WALK, vimp_proto::MOTION_RUN, vimp_proto::MOTION_SPRINT, vimp_proto::MOTION_IDLE][((t / 2.5) as usize + i) % 4],
             };
-            c.set_node(id, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
+            self.pl[i].cl.set_node(id, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
         }
         for k in 0..self.pl[i].owned.len() {
             let (local, what, at, due) = {
@@ -635,6 +687,7 @@ impl Run {
                 (o.local, o.what, o.at(now), now as f64 >= o.next_pose)
             };
             let Some(&net) = self.pl[i].cl.mine.get(&local) else { continue };
+            self.by_net.insert(net, (i, k));
             let o_every = if what == Shared::Parked { 1000.0 } else { every };
             if due {
                 self.pl[i].owned[k].next_pose = (self.pl[i].owned[k].next_pose + o_every).max(now as f64 + o_every / 2.0);
@@ -646,16 +699,15 @@ impl Run {
             }
             if churn_tick && what != Shared::Parked {
                 let ph = t + local as f64;
-                let c = &mut self.pl[i].cl;
                 match what {
                     Shared::Traffic => {
-                        c.set_node(net, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 1.3).sin() as f32 * 0.3, 0.5 + 0.5 * (ph * 0.4).sin() as f32, 0.0, 0.0));
-                        c.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(vimp_proto::MOTION_VEHICLE, 0, 0, -1));
+                        self.say_controls(i, net, vimp_proto::controls((ph * 1.3).sin() as f32 * 0.3, 0.5 + 0.5 * (ph * 0.4).sin() as f32, 0.0, 0.0));
+                        self.pl[i].cl.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(vimp_proto::MOTION_VEHICLE, 0, 0, -1));
                     }
                     _ => {
-                        c.set_node(net, vimp_proto::NODE_CONTROLS, vimp_proto::controls((ph * 0.8).sin() as f32 * 0.5, 0.3, 0.0, 0.0));
+                        self.say_controls(i, net, vimp_proto::controls((ph * 0.8).sin() as f32 * 0.5, 0.3, 0.0, 0.0));
                         let state = if (t / 4.0 + local as f64 * 0.37).fract() < 0.3 { vimp_proto::MOTION_IDLE } else { vimp_proto::MOTION_WALK };
-                        c.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
+                        self.pl[i].cl.set_node(net, vimp_proto::NODE_MOTION, vimp_proto::motion(state, 0, 0, -1));
                     }
                 }
             }
@@ -672,6 +724,20 @@ impl Run {
             if *kind == EVENT_JUMP && data.len() == 12 && self.measuring {
                 let sent = u64::from_le_bytes(data[..8].try_into().unwrap());
                 self.stats.event_ms.push((now - sent) as f32);
+            }
+        }
+        if self.opts.churn {
+            let p = &mut self.pl[i];
+            for (net, rm) in &p.cl.remotes {
+                let Some((version, _)) = rm.nodes.get(&vimp_proto::NODE_CONTROLS) else { continue };
+                if p.heard.insert(*net, *version) == Some(*version) || !self.measuring {
+                    continue;
+                }
+                let at = self.said.get(net).and_then(|s| s.at.iter().find(|(v, _)| v == version));
+                // (older than what is kept: it came into range with a state said long ago)
+                if let Some((_, at)) = at.filter(|(_, at)| now - at < 5000) {
+                    self.stats.state_ms.push((now - at) as f32);
+                }
             }
         }
         let play_cfg = PlayCfg {
@@ -691,8 +757,9 @@ impl Run {
         views.retain(|net, _| self.pl[i].cl.remotes.contains_key(net));
         let ids: Vec<u16> = self.pl[i].cl.remotes.keys().copied().collect();
         for net in ids {
-            let Some(&who) = self.by_id.get(&net) else { continue };
-            if who == i {
+            let who = self.by_id.get(&net).copied();
+            let shared = self.by_net.get(&net).copied();
+            if who.or(shared.map(|s| s.0)).is_none_or(|o| o == i) {
                 continue;
             }
             let view = views.entry(net).or_insert_with(|| Playback::new(play_cfg, now));
@@ -712,6 +779,18 @@ impl Run {
                 continue;
             }
             let t_show = (st as i64 - delay_ms.round() as i64).max(0) as u64;
+            let Some(who) = who else {
+                let Some((o, k)) = shared else { continue };
+                let truth = self.pl[o].owned[k].at(t_show);
+                self.stats.err_shared.push(pose.dist2(&truth).sqrt());
+                self.stats.shared_frames += 1;
+                if let Some(prev) = view.prev_drawn.replace(pose) {
+                    let true_step = view.prev_truth.unwrap_or(truth).dist2(&truth).sqrt();
+                    self.stats.shared_jumps += u64::from((prev.dist2(&pose).sqrt() - true_step).abs() > 0.5);
+                }
+                view.prev_truth = Some(truth);
+                continue;
+            };
             let truth = self.truth(who, t_show);
             let now_truth = self.truth(who, now);
             let err = pose.dist2(&truth).sqrt();
@@ -771,13 +850,48 @@ struct Outcome {
     jumps_per_min: f32,
     ev_p50: f32,
     ev_p99: f32,
+    /// (mean of the joiners)
     join_ms: f32,
+    join_max: f32,
+    shared_p95: f32,
+    shared_p99: f32,
+    shared_jumps: f32,
+    state_p50: f32,
+    state_p99: f32,
     up_kbps: f32,
     down_kbps: f32,
     down_kbps_max: f32,
     up_dps: f32,
     down_dps: f32,
     server_ms_per_s: f32,
+}
+
+/// Player `late` joins: how long until it holds the name, look and outfit of everyone near it (NaN: not in 30 s).
+fn join_ms(r: &mut Run, late: usize) -> f32 {
+    let join_start = r.now;
+    let need = [NODE_IDENTITY, NODE_APPEARANCE, NODE_OUTFIT, NODE_OUTFIT + 1, NODE_OUTFIT + 2];
+    while r.now < join_start + 30_000 {
+        r.step(late + 1);
+        // Every player within 250 m of it (well inside the 300 m range, so range churn does not count).
+        let me = r.truth(late, r.now);
+        let near: Vec<u16> = r.by_id.iter().filter(|(_, &j)| j != late && r.truth(j, r.now).dist2(&me) < 250.0 * 250.0).map(|(&id, _)| id).collect();
+        let c = &r.pl[late].cl;
+        let full = c.id.is_some() && near.iter().all(|id| c.remotes.get(id).is_some_and(|rm| need.iter().all(|k| rm.nodes.contains_key(k))));
+        if std::env::var("NETBENCH_DEBUG").is_ok() && !full && r.now.is_multiple_of(5000) {
+            let missing: Vec<String> = near
+                .iter()
+                .filter_map(|&id| {
+                    let have: Vec<u8> = c.remotes.get(&id).map(|rm| rm.nodes.keys().copied().collect()).unwrap_or_default();
+                    (!need.iter().all(|k| have.contains(k))).then(|| format!("{id}:{have:?}"))
+                })
+                .collect();
+            eprintln!("join +{} ms: missing {}", r.now - join_start, missing.join(" "));
+        }
+        if full {
+            return (r.now - join_start) as f32;
+        }
+    }
+    f32::NAN
 }
 
 fn run(opts: &Opts, prof: Profile) -> Outcome {
@@ -802,33 +916,8 @@ fn run(opts: &Opts, prof: Profile) -> Outcome {
     }
     let secs = (r.now - start) as f32 / 1000.0;
     r.measuring = false;
-    // A late joiner: how long until it holds every other player's name, look and outfit.
-    let late = n;
-    let join_start = r.now;
-    let mut join_ms = f32::NAN;
-    let need = [NODE_IDENTITY, NODE_APPEARANCE, NODE_OUTFIT, NODE_OUTFIT + 1, NODE_OUTFIT + 2];
-    while r.now < join_start + 30_000 {
-        r.step(n + 1);
-        // Every player within 250 m of it (well inside the 300 m range, so range churn does not count).
-        let me = r.truth(late, r.now);
-        let near: Vec<u16> = r.by_id.iter().filter(|(_, &j)| j != late && r.truth(j, r.now).dist2(&me) < 250.0 * 250.0).map(|(&id, _)| id).collect();
-        let c = &r.pl[late].cl;
-        let full = c.id.is_some() && near.iter().all(|id| c.remotes.get(id).is_some_and(|rm| need.iter().all(|k| rm.nodes.contains_key(k))));
-        if std::env::var("NETBENCH_DEBUG").is_ok() && !full && r.now.is_multiple_of(5000) {
-            let missing: Vec<String> = near
-                .iter()
-                .filter_map(|&id| {
-                    let have: Vec<u8> = c.remotes.get(&id).map(|rm| rm.nodes.keys().copied().collect()).unwrap_or_default();
-                    (!need.iter().all(|k| have.contains(k))).then(|| format!("{id}:{have:?}"))
-                })
-                .collect();
-            eprintln!("join +{} ms: missing {}", r.now - join_start, missing.join(" "));
-        }
-        if full {
-            join_ms = (r.now - join_start) as f32;
-            break;
-        }
-    }
+    // The late joiners, one after the other: how long until each holds every other player's name, look and outfit.
+    let joins: Vec<f32> = (n..n + opts.joins).map(|late| join_ms(&mut r, late)).collect();
     if r.core.flood.moves_dropped + r.core.flood.nodes_dropped > 0 {
         eprintln!("netbench: the anti-flood limits dropped {} MOVE and {} NODE", r.core.flood.moves_dropped, r.core.flood.nodes_dropped);
     }
@@ -853,7 +942,13 @@ fn run(opts: &Opts, prof: Profile) -> Outcome {
         jumps_per_min: s.jumps as f32 / (n as f32 * (n as f32 - 1.0)).max(1.0) / secs * 60.0,
         ev_p50: pct(&mut s.event_ms, 0.5),
         ev_p99: pct(&mut s.event_ms, 0.99),
-        join_ms,
+        join_ms: mean(&joins),
+        join_max: joins.iter().copied().fold(0.0, f32::max),
+        shared_p95: pct(&mut s.err_shared, 0.95),
+        shared_p99: pct(&mut s.err_shared, 0.99),
+        shared_jumps: s.shared_jumps as f32 * 1000.0 / s.shared_frames.max(1) as f32,
+        state_p50: pct(&mut s.state_ms, 0.5),
+        state_p99: pct(&mut s.state_ms, 0.99),
         up_kbps: mean(&up),
         down_kbps: mean(&down),
         down_kbps_max: down.iter().copied().fold(0.0, f32::max),
@@ -873,7 +968,7 @@ fn main() {
             eprintln!(
                 "vimp-netbench [--synctest SUITE] [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
                  [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv] [--phase0] \
-                 [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn]\n\
+                 [--npcs N] [--traffic N] [--parked N] [--npc-hz HZ] [--churn] [--still PCT] [--joins N]\n\
                  vimp-netbench --pings MS,MS,... [--jitter-pct N] [--loss-pct N] [--play game|KEY=VALUE,...]... [--matrix] [--seeds N]"
             );
             std::process::exit(2);
@@ -892,7 +987,7 @@ fn main() {
     let head = [
         "profile", "players", "err_p50_m", "err_p95_m", "foot_p95_m", "car_p95_m", "err_max_m", "lag_p50_m", "delay_ms", "past_newest_%", "jumps_min",
         "event_p50_ms", "event_p99_ms", "join_ms", "up_kbps", "down_kbps", "down_kbps_max", "up_dgram_s", "down_dgram_s",
-        "server_ms_s",
+        "server_ms_s", "join_max_ms", "shared_p95_m", "shared_p99_m", "shared_jumps_1000", "state_p50_ms", "state_p99_ms",
     ];
     if opts.csv {
         println!("{}", head.join(","));
@@ -927,6 +1022,12 @@ fn main() {
             format!("{:.0}", r.up_dps),
             format!("{:.0}", r.down_dps),
             format!("{:.1}", r.server_ms_per_s),
+            format!("{:.0}", r.join_max),
+            format!("{:.3}", r.shared_p95),
+            format!("{:.3}", r.shared_p99),
+            format!("{:.3}", r.shared_jumps),
+            format!("{:.0}", r.state_p50),
+            format!("{:.0}", r.state_p99),
         ];
         if opts.csv {
             println!("{}", cells.join(","));
